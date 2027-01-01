@@ -41,6 +41,44 @@
     EUR: 8.45,
   };
 
+  const DEFAULT_FX_AUTO_SETTINGS = {
+    autoUpdateEnabled: true,
+    lastUpdatedDate: '',
+    lastUpdatedAt: null,
+    source: '',
+  };
+
+  const DEFAULT_CRYPTO_AUTO_SETTINGS = {
+    autoUpdateEnabled: true,
+    lastUpdatedDate: '',
+    lastUpdatedAt: null,
+    source: '',
+  };
+
+  const COINGECKO_SYMBOL_MAP = {
+    BTC: 'bitcoin',
+    ETH: 'ethereum',
+    SOL: 'solana',
+    USDT: 'tether',
+    USDC: 'usd-coin',
+    BNB: 'binancecoin',
+    XRP: 'ripple',
+    ADA: 'cardano',
+    DOGE: 'dogecoin',
+    DOT: 'polkadot',
+    AVAX: 'avalanche-2',
+    LINK: 'chainlink',
+    LTC: 'litecoin',
+    TRX: 'tron',
+    TON: 'the-open-network',
+    SUI: 'sui',
+    UNI: 'uniswap',
+    ARB: 'arbitrum',
+    OP: 'optimism',
+    POL: 'matic-network',
+    MATIC: 'matic-network',
+  };
+
   const DEFAULT_INCOME_CATEGORIES = [
     { id: 'salary', name: '薪金', group: '收入分類' },
     { id: 'remuneration', name: '酬勞', group: '收入分類' },
@@ -357,11 +395,266 @@
     };
   }
 
+  function normalizeFxRateHistory(rawHistory) {
+    if (!rawHistory || typeof rawHistory !== 'object' || Array.isArray(rawHistory)) return {};
+    const validDates = Object.keys(rawHistory)
+      .filter((d) => Boolean(parseLocalDate(d)))
+      .sort()
+      .slice(-365);
+    const out = {};
+    for (const dateStr of validDates) {
+      const row = rawHistory[dateStr];
+      if (!row || typeof row !== 'object') continue;
+      const cleaned = { HKD: 1 };
+      let hasAny = false;
+      for (const code of CURRENCY_ORDER) {
+        if (code === 'HKD') continue;
+        const v = Number(row[code]);
+        if (Number.isFinite(v) && v > 0) {
+          cleaned[code] = Math.round(v * 1e6) / 1e6;
+          hasAny = true;
+        }
+      }
+      if (hasAny) out[dateStr] = cleaned;
+    }
+    return out;
+  }
+
+  function upsertFxRateSnapshot(history, dateStr, ratesObj) {
+    const base = normalizeFxRateHistory(history);
+    if (!parseLocalDate(dateStr) || !ratesObj || typeof ratesObj !== 'object') return base;
+    const cleaned = { HKD: 1 };
+    let hasAny = false;
+    for (const code of CURRENCY_ORDER) {
+      if (code === 'HKD') continue;
+      const v = Number(ratesObj[code]);
+      if (Number.isFinite(v) && v > 0) {
+        cleaned[code] = Math.round(v * 1e6) / 1e6;
+        hasAny = true;
+      }
+    }
+    if (!hasAny) return base;
+    base[dateStr] = cleaned;
+    return normalizeFxRateHistory(base);
+  }
+
+  function resolveFxRateForDate(currency, dateStr, fxRateHistory = null, fallbackRates = DEFAULT_RATES_TO_HKD) {
+    if (!currency || currency === 'HKD') return 1;
+    if (fxRateHistory && dateStr && fxRateHistory[dateStr]) {
+      const histVal = Number(fxRateHistory[dateStr][currency]);
+      if (Number.isFinite(histVal) && histVal > 0) return Math.round(histVal * 1e6) / 1e6;
+    }
+    const fb = Number(fallbackRates && fallbackRates[currency]);
+    if (Number.isFinite(fb) && fb > 0) return Math.round(fb * 1e6) / 1e6;
+    return DEFAULT_RATES_TO_HKD[currency] || 1;
+  }
+
+  function getEffectiveTxFxRate(tx, ratesToHKD = DEFAULT_RATES_TO_HKD, fxRateHistory = null) {
+    if (!tx || !tx.currency || tx.currency === 'HKD') {
+      return { rate: 1, isLocked: false, source: 'hkd' };
+    }
+    const locked = Number(tx.fxRateToHKD);
+    if (Number.isFinite(locked) && locked > 0) {
+      return { rate: Math.round(locked * 1e6) / 1e6, isLocked: true, source: 'tx_locked' };
+    }
+    if (fxRateHistory && tx.date && fxRateHistory[tx.date]) {
+      const histVal = Number(fxRateHistory[tx.date][tx.currency]);
+      if (Number.isFinite(histVal) && histVal > 0) {
+        return { rate: Math.round(histVal * 1e6) / 1e6, isLocked: true, source: 'date_history' };
+      }
+    }
+    return {
+      rate: resolveFxRateForDate(tx.currency, '', null, ratesToHKD),
+      isLocked: false,
+      source: 'current',
+    };
+  }
+
+  function toTxHkdCents(tx, ratesToHKD = DEFAULT_RATES_TO_HKD, fxRateHistory = null) {
+    if (!tx || tx.amountCents === null || tx.amountCents === undefined) return 0;
+    if (tx.currency === 'HKD') return tx.amountCents;
+    const { rate } = getEffectiveTxFxRate(tx, ratesToHKD, fxRateHistory);
+    return Math.round(tx.amountCents * rate);
+  }
+
+  function parseOpenErApiRates(json) {
+    if (!json || json.result !== 'success' || !json.rates || typeof json.rates !== 'object') return null;
+    const rates = { HKD: 1 };
+    for (const code of CURRENCY_ORDER) {
+      if (code === 'HKD') continue;
+      const perHkd = Number(json.rates[code]);
+      if (Number.isFinite(perHkd) && perHkd > 0) {
+        rates[code] = Math.round((1 / perHkd) * 1e6) / 1e6;
+      }
+    }
+    if (!(rates.USD > 0 && rates.CNY > 0)) return null;
+    let date = '';
+    if (typeof json.time_last_update_utc === 'string' && json.time_last_update_utc) {
+      const parsed = new Date(json.time_last_update_utc);
+      if (!Number.isNaN(parsed.getTime())) date = formatLocalDate(parsed);
+    }
+    return { rates, date };
+  }
+
+  function parseFawazCurrencyRates(json) {
+    if (!json || !json.hkd || typeof json.hkd !== 'object') return null;
+    const rates = { HKD: 1 };
+    for (const code of CURRENCY_ORDER) {
+      if (code === 'HKD') continue;
+      const perHkd = Number(json.hkd[code.toLowerCase()]);
+      if (Number.isFinite(perHkd) && perHkd > 0) {
+        rates[code] = Math.round((1 / perHkd) * 1e6) / 1e6;
+      }
+    }
+    if (!(rates.USD > 0 && rates.CNY > 0)) return null;
+    return { rates, date: parseLocalDate(json.date) ? json.date : '' };
+  }
+
+  function getMonthlyAssetIncomeItems(stateObj, year, monthIndex) {
+    if (!stateObj || typeof stateObj !== 'object') return [];
+    const mStart = formatLocalDate(new Date(year, monthIndex, 1));
+    const mEnd = formatLocalDate(new Date(year, monthIndex, daysInMonth(year, monthIndex)));
+    const ratesToHKD = stateObj.ratesToHKD || DEFAULT_RATES_TO_HKD;
+    const ruleIdSet = new Set((stateObj.recurringRules || []).map((r) => r.id));
+    const items = [];
+
+    for (const asset of stateObj.assets || []) {
+      if (!asset || typeof asset !== 'object') continue;
+      if (asset.assetType === 'property') {
+        for (const cf of normalizePropertyCashflows(asset.propertyCashflows)) {
+          if (cf.type !== 'income' || cf.frequency === 'one_off') continue;
+          if (cf.linkedRuleId && ruleIdSet.has(cf.linkedRuleId)) continue;
+          const monthlyCents =
+            cf.frequency === 'monthly'
+              ? cf.amountCents
+              : cf.frequency === 'quarterly'
+              ? Math.round(cf.amountCents / 3)
+              : Math.round(cf.amountCents / 12);
+          if (!Number.isSafeInteger(monthlyCents) || monthlyCents <= 0) continue;
+          items.push({
+            sourceType: 'property_income',
+            assetId: asset.id,
+            label: `${asset.name} · ${cf.name}`,
+            currency: asset.currency,
+            amountCents: monthlyCents,
+            hkdCents: toHkdCents(monthlyCents, asset.currency, ratesToHKD),
+          });
+        }
+      } else if (asset.assetType === 'other' && asset.otherCategory === 'crypto') {
+        const cm = calculateCryptoStakingMetrics(asset);
+        if (cm && cm.isStaking && cm.apyPct > 0 && cm.monthlyInterestCents > 0) {
+          items.push({
+            sourceType: 'crypto_staking',
+            assetId: asset.id,
+            label: `${asset.name}（${cm.symbol} 質押月息）`,
+            currency: asset.currency,
+            amountCents: cm.monthlyInterestCents,
+            hkdCents: toHkdCents(cm.monthlyInterestCents, asset.currency, ratesToHKD),
+          });
+        }
+      }
+    }
+
+    for (const dep of stateObj.passiveIncomes || []) {
+      if (!dep || dep.settled) continue;
+      if (!dep.endDate || dep.endDate < mStart || dep.endDate > mEnd) continue;
+      const dm = calculateDepositMetrics(dep);
+      if (dm && dm.valid && dm.interestCents > 0) {
+        items.push({
+          sourceType: 'deposit_maturity',
+          assetId: dep.id,
+          label: `${dep.institution}（本月到期定存利息）`,
+          currency: dep.currency,
+          amountCents: dm.interestCents,
+          hkdCents: toHkdCents(dm.interestCents, dep.currency, ratesToHKD),
+        });
+      }
+    }
+
+    return items;
+  }
+
+  function getMonthlyCashflowSummary(stateObj, year, monthIndex, opts = { includeAssetIncome: true }) {
+    const mStart = formatLocalDate(new Date(year, monthIndex, 1));
+    const mEnd = formatLocalDate(new Date(year, monthIndex, daysInMonth(year, monthIndex)));
+    const ratesToHKD = (stateObj && stateObj.ratesToHKD) || DEFAULT_RATES_TO_HKD;
+    const fxRateHistory = (stateObj && stateObj.fxRateHistory) || null;
+    const txs = getTransactionsInRange(stateObj || {}, mStart, mEnd);
+    const baseAgg = aggregateByCurrency(txs, ratesToHKD, fxRateHistory);
+
+    const includeAssetIncome = !opts || opts.includeAssetIncome !== false;
+    const assetIncomeItems = includeAssetIncome ? getMonthlyAssetIncomeItems(stateObj, year, monthIndex) : [];
+
+    const incomeMap = {};
+    const expenseMap = {};
+    const netMap = {};
+    const assetIncomeMap = {};
+    const activeCurrencies = new Set(baseAgg.activeCurrencies);
+
+    for (const it of baseAgg.incomeByCurrency) {
+      incomeMap[it.currency] = (incomeMap[it.currency] || 0) + it.cents;
+      netMap[it.currency] = (netMap[it.currency] || 0) + it.cents;
+    }
+    for (const it of baseAgg.expenseByCurrency) {
+      expenseMap[it.currency] = (expenseMap[it.currency] || 0) + it.cents;
+      netMap[it.currency] = (netMap[it.currency] || 0) - it.cents;
+    }
+
+    let assetIncomeHkdCents = 0;
+    for (const ai of assetIncomeItems) {
+      incomeMap[ai.currency] = (incomeMap[ai.currency] || 0) + ai.amountCents;
+      netMap[ai.currency] = (netMap[ai.currency] || 0) + ai.amountCents;
+      assetIncomeMap[ai.currency] = (assetIncomeMap[ai.currency] || 0) + ai.amountCents;
+      assetIncomeHkdCents += ai.hkdCents;
+      activeCurrencies.add(ai.currency);
+    }
+
+    const orderSort = (a, b) => {
+      const ia = CURRENCY_ORDER.indexOf(a);
+      const ib = CURRENCY_ORDER.indexOf(b);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    };
+    const toList = (map) =>
+      Object.keys(map)
+        .filter((c) => map[c] !== 0)
+        .sort(orderSort)
+        .map((currency) => ({ currency, cents: map[currency] }));
+
+    const allCurrencies = Array.from(activeCurrencies).sort(orderSort);
+    const incomeHkdCents = baseAgg.incomeHkdCents + assetIncomeHkdCents;
+    const expenseHkdCents = baseAgg.expenseHkdCents;
+
+    return {
+      year,
+      monthIndex,
+      mStart,
+      mEnd,
+      incomeByCurrency: toList(incomeMap),
+      expenseByCurrency: toList(expenseMap),
+      netByCurrency: toList(netMap),
+      incomeHkdCents,
+      expenseHkdCents,
+      netHkdCents: incomeHkdCents - expenseHkdCents,
+      ledgerIncomeHkdCents: baseAgg.incomeHkdCents,
+      ledgerExpenseHkdCents: baseAgg.expenseHkdCents,
+      assetIncomeByCurrency: toList(assetIncomeMap),
+      assetIncomeHkdCents,
+      assetIncomeItems,
+      activeCurrencies: allCurrencies,
+      isMultiCurrency: allCurrencies.length > 1 || (allCurrencies.length === 1 && allCurrencies[0] !== 'HKD'),
+      pendingCount: baseAgg.pendingCount,
+    };
+  }
+
   function getMonthlyCashflowExpense(stateObj, year, monthIndex) {
     const mStart = formatLocalDate(new Date(year, monthIndex, 1));
     const mEnd = formatLocalDate(new Date(year, monthIndex, daysInMonth(year, monthIndex)));
     const txs = getTransactionsInRange(stateObj, mStart, mEnd);
-    const agg = aggregateByCurrency(txs, (stateObj && stateObj.ratesToHKD) || DEFAULT_RATES_TO_HKD);
+    const agg = aggregateByCurrency(
+      txs,
+      (stateObj && stateObj.ratesToHKD) || DEFAULT_RATES_TO_HKD,
+      (stateObj && stateObj.fxRateHistory) || null
+    );
     return {
       year,
       monthIndex,
@@ -376,7 +669,7 @@
 
   function buildBackupPayload(stateObj, nowDate = new Date()) {
     return {
-      version: 8,
+      version: 9,
       exportedAt: formatLocalDateTime(nowDate),
       ...stateObj,
     };
@@ -409,7 +702,7 @@
     return Boolean(tx.isPendingAmount || tx.amountCents === null || tx.amountCents === undefined || tx.excludeFromTotals);
   }
 
-  function aggregateByCurrency(transactions, ratesToHKD = DEFAULT_RATES_TO_HKD) {
+  function aggregateByCurrency(transactions, ratesToHKD = DEFAULT_RATES_TO_HKD, fxRateHistory = null) {
     const incomeMap = {};
     const expenseMap = {};
     const netMap = {};
@@ -428,7 +721,7 @@
       const curr = tx.currency;
       const amt = tx.amountCents;
       activeCurrencies.add(curr);
-      const hkdVal = toHkdCents(amt, curr, ratesToHKD);
+      const hkdVal = toTxHkdCents(tx, ratesToHKD, fxRateHistory);
       if (tx.type === 'income') {
         incomeMap[curr] = (incomeMap[curr] || 0) + amt;
         netMap[curr] = (netMap[curr] || 0) + amt;
@@ -527,6 +820,9 @@
       const note = occ && typeof occ.note === 'string' && occ.note.trim() ? occ.note.trim() : rule.note || '';
       const paid = Boolean(occ && occ.paid);
       const billStatus = isPendingAmount ? 'pending_amount' : paid ? 'paid' : 'unpaid';
+      const occFx = occ && Number.isFinite(Number(occ.fxRateToHKD)) && Number(occ.fxRateToHKD) > 0
+        ? Math.round(Number(occ.fxRateToHKD) * 1e6) / 1e6
+        : null;
 
       return {
         id: `${rule.id}__${occDate}`,
@@ -543,6 +839,7 @@
         type: rule.type,
         currency,
         amountCents,
+        fxRateToHKD: currency === 'HKD' ? null : occFx,
         categoryId: rule.categoryId,
         personId: rule.personId || '',
         note,
@@ -746,8 +1043,8 @@
     return label;
   }
 
-  function generateCsv(transactions, categoryLookupFn, ratesToHKD = DEFAULT_RATES_TO_HKD, personLookupFn = null) {
-    const header = ['日期', '類型', '分類', '對象', '貨幣', '金額', '折算港幣(參考)', '固定性', '繳費狀態', '備註'];
+  function generateCsv(transactions, categoryLookupFn, ratesToHKD = DEFAULT_RATES_TO_HKD, personLookupFn = null, fxRateHistory = null) {
+    const header = ['日期', '類型', '分類', '對象', '貨幣', '金額', '折算港幣(參考)', '記帳匯率', '固定性', '繳費狀態', '備註'];
     const sorted = [...transactions].sort((a, b) =>
       a.date === b.date ? (b.createdAt || 0) - (a.createdAt || 0) : b.date.localeCompare(a.date)
     );
@@ -756,15 +1053,18 @@
     for (const tx of sorted) {
       const typeLabel = tx.type === 'income' ? '收入' : '支出';
       const catName = categoryLookupFn(tx.categoryId, tx.type);
-      const amountDecimal = tx.isPendingAmount || tx.amountCents === null ? '待填' : (tx.amountCents / 100).toFixed(2);
+      const isPending = tx.isPendingAmount || tx.amountCents === null;
+      const amountDecimal = isPending ? '待填' : (tx.amountCents / 100).toFixed(2);
       const hkdRefDecimal =
-        tx.isPendingAmount || tx.amountCents === null ? '' : (toHkdCents(tx.amountCents, tx.currency, ratesToHKD) / 100).toFixed(2);
+        isPending ? '' : (toTxHkdCents(tx, ratesToHKD, fxRateHistory) / 100).toFixed(2);
+      const fxRateCol =
+        isPending ? '' : tx.currency === 'HKD' ? '1' : String(getEffectiveTxFxRate(tx, ratesToHKD, fxRateHistory).rate);
       const recCol = tx.isRecurring
         ? `固定（${formatRecurrenceRuleShort(tx.recurrence, tx.startDate || tx.date)}）`
         : '單次';
       const personName = personLookupFn && tx.personId ? personLookupFn(tx.personId) : '';
       rows.push(
-        [tx.date, typeLabel, catName, personName, tx.currency, amountDecimal, hkdRefDecimal, recCol, getBillStatusLabel(tx), tx.note || '']
+        [tx.date, typeLabel, catName, personName, tx.currency, amountDecimal, hkdRefDecimal, fxRateCol, recCol, getBillStatusLabel(tx), tx.note || '']
           .map(escapeCsvField)
           .join(',')
       );
@@ -804,9 +1104,14 @@
         const occCents = Number(val.amountCents);
         if (!Number.isSafeInteger(occCents) || occCents < 0) continue;
         const occCurr = CURRENCIES[val.currency] ? val.currency : item.currency;
+        const occFxRaw = Number(val.fxRateToHKD);
+        const occFx = occCurr !== 'HKD' && Number.isFinite(occFxRaw) && occFxRaw > 0
+          ? Math.round(occFxRaw * 1e6) / 1e6
+          : null;
         occurrences[dateKey] = {
           amountCents: occCents,
           currency: occCurr,
+          ...(occFx !== null ? { fxRateToHKD: occFx } : {}),
           note: typeof val.note === 'string' ? val.note.slice(0, 120) : '',
           paid: Boolean(val.paid),
           paidAt: Number.isFinite(Number(val.paidAt)) ? Number(val.paidAt) : null,
@@ -1347,6 +1652,96 @@
     };
   }
 
+  function normalizeCryptoPriceHistory(rawHistory) {
+    if (!Array.isArray(rawHistory)) return [];
+    const map = new Map();
+    for (const entry of rawHistory) {
+      if (!entry || !parseLocalDate(entry.date)) continue;
+      const p = Number(entry.price);
+      if (!Number.isFinite(p) || p < 0) continue;
+      map.set(entry.date, Math.round(p * 1e6) / 1e6);
+    }
+    return Array.from(map.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .slice(-60)
+      .map(([date, price]) => ({ date, price }));
+  }
+
+  function applyCryptoPriceUpdate(asset, newUnitPrice, priceDateStr, source = '每日自動更新') {
+    if (!asset || typeof asset !== 'object') return asset;
+    const price = Number(newUnitPrice);
+    const qty = Number(asset.cryptoQuantity);
+    if (!Number.isFinite(price) || price <= 0 || !parseLocalDate(priceDateStr) || !Number.isFinite(qty) || qty <= 0) {
+      return asset;
+    }
+    const rounded = Math.round(price * 1e6) / 1e6;
+    const existing = normalizeCryptoPriceHistory(asset.cryptoPriceHistory);
+    const map = new Map(existing.map((h) => [h.date, h.price]));
+    if (
+      asset.cryptoPriceDate &&
+      parseLocalDate(asset.cryptoPriceDate) &&
+      !map.has(asset.cryptoPriceDate) &&
+      Number.isFinite(Number(asset.cryptoUnitPrice)) &&
+      Number(asset.cryptoUnitPrice) > 0
+    ) {
+      map.set(asset.cryptoPriceDate, Math.round(Number(asset.cryptoUnitPrice) * 1e6) / 1e6);
+    }
+    map.set(priceDateStr, rounded);
+    const nextHistory = Array.from(map.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .slice(-60)
+      .map(([date, p]) => ({ date, price: p }));
+    const latest = nextHistory[nextHistory.length - 1];
+    const effectivePrice = latest ? latest.price : rounded;
+    const effectiveDate = latest ? latest.date : priceDateStr;
+    const cleanSource = typeof source === 'string' ? source.trim().slice(0, 40) : '';
+    const nextSource = priceDateStr >= effectiveDate ? cleanSource : (asset.cryptoPriceSource || cleanSource);
+    return {
+      ...asset,
+      cryptoUnitPrice: effectivePrice,
+      cryptoPriceDate: effectiveDate,
+      cryptoPriceSource: nextSource,
+      cryptoPriceHistory: nextHistory,
+      currentValueCents: Math.max(1, Math.round(qty * effectivePrice * 100)),
+      updatedAt: Date.now(),
+    };
+  }
+
+  function extractFawazCryptoPrices(json, symbols, targetCurrency = 'USD', ratesToHKD = DEFAULT_RATES_TO_HKD) {
+    const out = {};
+    if (!json || !json.hkd || typeof json.hkd !== 'object' || !Array.isArray(symbols)) return out;
+    const currKey = String(targetCurrency || 'USD').toLowerCase();
+    const targetPerHkd = currKey === 'hkd' ? 1 : Number(json.hkd[currKey]);
+    const fallbackHkdRate = Number(ratesToHKD && ratesToHKD[targetCurrency]) || DEFAULT_RATES_TO_HKD[targetCurrency] || 1;
+    for (const rawSym of symbols) {
+      const sym = String(rawSym || '').trim().toUpperCase();
+      if (!sym || out[sym] !== undefined) continue;
+      const coinPerHkd = Number(json.hkd[sym.toLowerCase()]);
+      if (!Number.isFinite(coinPerHkd) || coinPerHkd <= 0) continue;
+      let unitPrice = 0;
+      if (currKey === 'hkd') {
+        unitPrice = 1 / coinPerHkd;
+      } else if (Number.isFinite(targetPerHkd) && targetPerHkd > 0) {
+        unitPrice = targetPerHkd / coinPerHkd;
+      } else {
+        unitPrice = (1 / coinPerHkd) / fallbackHkdRate;
+      }
+      if (Number.isFinite(unitPrice) && unitPrice > 0) {
+        out[sym] = Math.round(unitPrice * 1e6) / 1e6;
+      }
+    }
+    return out;
+  }
+
+  function extractCoinGeckoCryptoPrices(json, symbol, targetCurrency = 'USD') {
+    if (!json || typeof json !== 'object' || !symbol) return null;
+    const cgId = COINGECKO_SYMBOL_MAP[String(symbol).trim().toUpperCase()];
+    if (!cgId || !json[cgId] || typeof json[cgId] !== 'object') return null;
+    const val = Number(json[cgId][String(targetCurrency || 'USD').toLowerCase()]);
+    if (!Number.isFinite(val) || val <= 0) return null;
+    return Math.round(val * 1e6) / 1e6;
+  }
+
   function calculateCryptoStakingMetrics(asset, refDateStr = '') {
     if (!asset || asset.assetType !== 'other' || asset.otherCategory !== 'crypto') return null;
     const symbol = String(asset.cryptoSymbol || '').trim().toUpperCase();
@@ -1356,7 +1751,27 @@
     const currentValueCents = Number.isSafeInteger(asset.currentValueCents) && asset.currentValueCents >= 0 ? asset.currentValueCents : 0;
     const costCents = Number.isSafeInteger(asset.costCents) && asset.costCents > 0 ? asset.costCents : null;
     const avgBuyPrice = costCents && quantity > 0 ? (costCents / 100) / quantity : null;
-    const currentUnitPrice = currentValueCents > 0 && quantity > 0 ? (currentValueCents / 100) / quantity : null;
+    const currentUnitPrice =
+      Number.isFinite(Number(asset.cryptoUnitPrice)) && Number(asset.cryptoUnitPrice) > 0
+        ? Number(asset.cryptoUnitPrice)
+        : currentValueCents > 0 && quantity > 0
+        ? (currentValueCents / 100) / quantity
+        : null;
+
+    const history = normalizeCryptoPriceHistory(asset.cryptoPriceHistory);
+    let prevUnitPrice = null;
+    let prevPriceDate = null;
+    let dailyChangeCents = null;
+    let dailyChangePct = null;
+    if (history.length >= 2 && quantity > 0) {
+      const prev = history[history.length - 2];
+      const latest = history[history.length - 1];
+      const latestPrice = currentUnitPrice !== null && latest.date === asset.cryptoPriceDate ? currentUnitPrice : latest.price;
+      prevUnitPrice = prev.price;
+      prevPriceDate = prev.date;
+      dailyChangeCents = Math.round((latestPrice - prev.price) * quantity * 100);
+      dailyChangePct = prev.price > 0 ? ((latestPrice - prev.price) / prev.price) * 100 : null;
+    }
 
     if (isStaking && apyPct > 0 && quantity > 0) {
       const rate = apyPct / 100;
@@ -1383,6 +1798,10 @@
         apyPct,
         avgBuyPrice,
         currentUnitPrice,
+        prevUnitPrice,
+        prevPriceDate,
+        dailyChangeCents,
+        dailyChangePct,
         annualRewardQty,
         monthlyRewardQty,
         dailyRewardQty,
@@ -1404,6 +1823,10 @@
       apyPct: 0,
       avgBuyPrice,
       currentUnitPrice,
+      prevUnitPrice,
+      prevPriceDate,
+      dailyChangeCents,
+      dailyChangePct,
       annualRewardQty: 0,
       monthlyRewardQty: 0,
       dailyRewardQty: 0,
@@ -1608,11 +2031,13 @@
     let otherTotalHkdCents = 0;
     let otherPnlHkdCents = 0;
     let cryptoTotalHkdCents = 0;
+    let cryptoDailyChangeHkdCents = 0;
     let cryptoStakingCount = 0;
     let cryptoAnnualStakingHkdCents = 0;
     let cryptoMonthlyStakingHkdCents = 0;
     let totalPnlHkdCents = 0;
     let latestStockCloseDate = '';
+    let latestCryptoPriceDate = '';
     const grossByCurrencyMap = {};
 
     for (const asset of assets || []) {
@@ -1655,6 +2080,12 @@
         }
         if (asset.otherCategory === 'crypto') {
           cryptoTotalHkdCents += grossHkd;
+          if (m.crypto && m.crypto.dailyChangeCents !== null) {
+            cryptoDailyChangeHkdCents += toHkdCents(m.crypto.dailyChangeCents, asset.currency, ratesToHKD);
+          }
+          if (asset.cryptoPriceDate && asset.cryptoPriceDate > latestCryptoPriceDate) {
+            latestCryptoPriceDate = asset.cryptoPriceDate;
+          }
           if (m.crypto && m.crypto.isStaking && m.crypto.apyPct > 0) {
             cryptoStakingCount += 1;
             cryptoAnnualStakingHkdCents += toHkdCents(m.crypto.annualInterestCents, asset.currency, ratesToHKD);
@@ -1724,10 +2155,13 @@
       otherTotalHkdCents,
       otherPnlHkdCents,
       cryptoTotalHkdCents,
+      cryptoDailyChangeHkdCents,
+      dailyMarketChangeHkdCents: stockDailyChangeHkdCents + cryptoDailyChangeHkdCents,
       cryptoStakingCount,
       cryptoAnnualStakingHkdCents,
       cryptoMonthlyStakingHkdCents,
       latestStockCloseDate,
+      latestCryptoPriceDate,
       grossByCurrency,
       allocation,
     };
@@ -1851,6 +2285,11 @@
         stakingApyPct = Math.round(apy * 10000) / 10000;
       }
       const stakingStartDate = typeof item.stakingStartDate === 'string' && parseLocalDate(item.stakingStartDate) ? item.stakingStartDate : '';
+      const rawUnitPrice = Number(item.cryptoUnitPrice);
+      const cryptoUnitPrice = Number.isFinite(rawUnitPrice) && rawUnitPrice > 0 ? Math.round(rawUnitPrice * 1e6) / 1e6 : null;
+      const cryptoPriceDate = typeof item.cryptoPriceDate === 'string' && parseLocalDate(item.cryptoPriceDate) ? item.cryptoPriceDate : '';
+      const cryptoPriceSource = typeof item.cryptoPriceSource === 'string' ? item.cryptoPriceSource.trim().slice(0, 40) : '';
+      const cryptoPriceHistory = normalizeCryptoPriceHistory(item.cryptoPriceHistory);
       return {
         valid: true,
         item: {
@@ -1864,6 +2303,10 @@
           isStaking,
           stakingApyPct,
           stakingStartDate,
+          ...(cryptoUnitPrice !== null ? { cryptoUnitPrice } : {}),
+          ...(cryptoPriceDate ? { cryptoPriceDate } : {}),
+          ...(cryptoPriceSource ? { cryptoPriceSource } : {}),
+          ...(cryptoPriceHistory.length > 0 ? { cryptoPriceHistory } : {}),
         },
       };
     }
@@ -2008,12 +2451,17 @@
       if (!CURRENCIES[item.currency]) return { valid: false, error: `第 ${i + 1} 筆紀錄貨幣 (${item.currency}) 不支援。` };
       const cents = Number(item.amountCents);
       if (!Number.isSafeInteger(cents) || cents <= 0) return { valid: false, error: `第 ${i + 1} 筆紀錄金額無效。` };
+      const txFxRaw = Number(item.fxRateToHKD);
+      const txFx = item.currency !== 'HKD' && Number.isFinite(txFxRaw) && txFxRaw > 0
+        ? Math.round(txFxRaw * 1e6) / 1e6
+        : null;
       cleanedTx.push({
         id: typeof item.id === 'string' && item.id ? item.id : `tx_${Date.now()}_${i}`,
         type: item.type,
         date: item.date,
         currency: item.currency,
         amountCents: cents,
+        ...(txFx !== null ? { fxRateToHKD: txFx } : {}),
         categoryId:
           typeof item.categoryId === 'string' && item.categoryId
             ? item.categoryId
@@ -2115,6 +2563,22 @@
       lastBackupFileName: typeof rawBS.lastBackupFileName === 'string' ? rawBS.lastBackupFileName.slice(0, 80) : '',
     };
 
+    const fxRateHistory = normalizeFxRateHistory(rawObj.fxRateHistory);
+    const rawFXS = rawObj.fxAutoSettings && typeof rawObj.fxAutoSettings === 'object' ? rawObj.fxAutoSettings : {};
+    const fxAutoSettings = {
+      autoUpdateEnabled: rawFXS.autoUpdateEnabled !== false,
+      lastUpdatedDate: typeof rawFXS.lastUpdatedDate === 'string' && parseLocalDate(rawFXS.lastUpdatedDate) ? rawFXS.lastUpdatedDate : '',
+      lastUpdatedAt: rawFXS.lastUpdatedAt !== null && rawFXS.lastUpdatedAt !== undefined && Number.isFinite(Number(rawFXS.lastUpdatedAt)) ? Number(rawFXS.lastUpdatedAt) : null,
+      source: typeof rawFXS.source === 'string' ? rawFXS.source.slice(0, 40) : '',
+    };
+    const rawCAS = rawObj.cryptoAutoSettings && typeof rawObj.cryptoAutoSettings === 'object' ? rawObj.cryptoAutoSettings : {};
+    const cryptoAutoSettings = {
+      autoUpdateEnabled: rawCAS.autoUpdateEnabled !== false,
+      lastUpdatedDate: typeof rawCAS.lastUpdatedDate === 'string' && parseLocalDate(rawCAS.lastUpdatedDate) ? rawCAS.lastUpdatedDate : '',
+      lastUpdatedAt: rawCAS.lastUpdatedAt !== null && rawCAS.lastUpdatedAt !== undefined && Number.isFinite(Number(rawCAS.lastUpdatedAt)) ? Number(rawCAS.lastUpdatedAt) : null,
+      source: typeof rawCAS.source === 'string' ? rawCAS.source.slice(0, 40) : '',
+    };
+
     return {
       valid: true,
       data: {
@@ -2123,6 +2587,10 @@
         passiveIncomes: cleanedPassive,
         assets: cleanedAssets,
         netWorthHistory,
+        fxRateHistory,
+        fxAutoSettings,
+        cryptoAutoSettings,
+        summaryIncludeAssetIncome: rawObj.summaryIncludeAssetIncome !== false,
         customCategories,
         customPeople,
         reminderSettings,
@@ -2200,6 +2668,7 @@
     const transactions = singleRaw.map((item, idx) => ({
       id: `demo_${now}_${idx}`,
       ...item,
+      ...(item.currency !== 'HKD' ? { fxRateToHKD: DEFAULT_RATES_TO_HKD[item.currency] } : {}),
       createdAt: now - (singleRaw.length - idx) * 1000,
     }));
 
@@ -2437,6 +2906,13 @@
         buyDate: addDays(anchorDateStr, -120),
         costCents: 750000,
         currentValueCents: 850000,
+        cryptoUnitPrice: 3400,
+        cryptoPriceDate: anchorDateStr,
+        cryptoPriceSource: '示範報價',
+        cryptoPriceHistory: [
+          { date: prevDay, price: 3320 },
+          { date: anchorDateStr, price: 3400 },
+        ],
         isStaking: true,
         stakingApyPct: 3.8,
         stakingStartDate: addDays(anchorDateStr, -60),
@@ -2454,9 +2930,9 @@
     const demoAssetAgg = aggregateAssets(assets, passiveIncomes, DEFAULT_RATES_TO_HKD, DEFAULT_ASSET_SETTINGS);
     const netWorthHistory = [
       {
-        date: addDays(anchorDateStr, -1),
-        netWorthHkdCents: demoAssetAgg.netWorthHkdCents - demoAssetAgg.stockDailyChangeHkdCents,
-        grossTotalHkdCents: demoAssetAgg.grossTotalHkdCents - demoAssetAgg.stockDailyChangeHkdCents,
+        date: prevDay,
+        netWorthHkdCents: demoAssetAgg.netWorthHkdCents - demoAssetAgg.dailyMarketChangeHkdCents,
+        grossTotalHkdCents: demoAssetAgg.grossTotalHkdCents - demoAssetAgg.dailyMarketChangeHkdCents,
         liabilitiesHkdCents: demoAssetAgg.liabilitiesHkdCents,
       },
       {
@@ -2467,7 +2943,12 @@
       },
     ];
 
-    return { transactions, recurringRules, passiveIncomes, assets, netWorthHistory };
+    const fxRateHistory = {
+      [prevDay]: { ...DEFAULT_RATES_TO_HKD },
+      [anchorDateStr]: { ...DEFAULT_RATES_TO_HKD },
+    };
+
+    return { transactions, recurringRules, passiveIncomes, assets, netWorthHistory, fxRateHistory };
   }
 
   function buildDemoTransactions(anchorDateStr) {
@@ -2591,6 +3072,22 @@
       calculateNetWorthDailyDelta,
       getMonthlyCashflowExpense,
       buildBackupPayload,
+      DEFAULT_FX_AUTO_SETTINGS,
+      DEFAULT_CRYPTO_AUTO_SETTINGS,
+      COINGECKO_SYMBOL_MAP,
+      normalizeFxRateHistory,
+      upsertFxRateSnapshot,
+      resolveFxRateForDate,
+      getEffectiveTxFxRate,
+      toTxHkdCents,
+      parseOpenErApiRates,
+      parseFawazCurrencyRates,
+      getMonthlyAssetIncomeItems,
+      getMonthlyCashflowSummary,
+      normalizeCryptoPriceHistory,
+      applyCryptoPriceUpdate,
+      extractFawazCryptoPrices,
+      extractCoinGeckoCryptoPrices,
     };
   }
 
@@ -2611,6 +3108,10 @@
     passiveIncomes: [],
     assets: [],
     netWorthHistory: [],
+    fxRateHistory: {},
+    fxAutoSettings: { ...DEFAULT_FX_AUTO_SETTINGS },
+    cryptoAutoSettings: { ...DEFAULT_CRYPTO_AUTO_SETTINGS },
+    summaryIncludeAssetIncome: true,
     customCategories: { income: [], expense: [] },
     customPeople: [],
     reminderSettings: { ...DEFAULT_REMINDER_SETTINGS },
@@ -3292,7 +3793,19 @@
     }
     const cents = parseAmountToCents(amountRaw);
     if (!cents) { hintEl.hidden = true; return; }
-    hintEl.textContent = `按參考匯率 ${state.ratesToHKD[ui.formCurrency]} 折算 ≈ ${formatMoney(toHkdCents(cents, ui.formCurrency, state.ratesToHKD), 'HKD')}`;
+    const dateVal = document.getElementById('tx-date').value || todayStr;
+    const editingTx = ui.editingId ? state.transactions.find((t) => t.id === ui.editingId) : null;
+    const keepLocked = editingTx && editingTx.date === dateVal && editingTx.currency === ui.formCurrency && Number(editingTx.fxRateToHKD) > 0;
+    const rate = keepLocked
+      ? Number(editingTx.fxRateToHKD)
+      : resolveFxRateForDate(ui.formCurrency, dateVal, state.fxRateHistory, state.ratesToHKD);
+    const hasHist = Boolean(state.fxRateHistory && state.fxRateHistory[dateVal] && state.fxRateHistory[dateVal][ui.formCurrency] > 0);
+    const label = keepLocked
+      ? `沿用記帳匯率 ${rate}`
+      : hasHist
+      ? `鎖定 ${dateVal} 匯率 ${rate}`
+      : `將鎖定 ${dateVal} 參考匯率 ${rate}`;
+    hintEl.textContent = `${label}，折算 ≈ ${formatMoney(Math.round(cents * rate), 'HKD')}`;
     hintEl.hidden = false;
   }
 
@@ -3325,10 +3838,17 @@
     if (existing) {
       existing.paid = !existing.paid;
       existing.paidAt = existing.paid ? Date.now() : null;
+      if (existing.currency !== 'HKD' && !(Number(existing.fxRateToHKD) > 0)) {
+        existing.fxRateToHKD = resolveFxRateForDate(existing.currency, occDate, state.fxRateHistory, state.ratesToHKD);
+      }
     } else {
+      const fx = rule.currency !== 'HKD'
+        ? resolveFxRateForDate(rule.currency, occDate, state.fxRateHistory, state.ratesToHKD)
+        : null;
       rule.occurrences[occDate] = {
         amountCents: rule.amountCents,
         currency: rule.currency,
+        ...(fx !== null ? { fxRateToHKD: fx } : {}),
         note: '',
         paid: true,
         paidAt: Date.now(),
@@ -3405,7 +3925,15 @@
       const subMeta = createEl('div', 'tx-sub-meta');
       subMeta.appendChild(createEl('span', 'curr-badge', tx.currency));
       if (tx.currency !== 'HKD' && state.showHKDEquivalent) {
-        subMeta.appendChild(createEl('span', '', `≈ ${formatMoney(toHkdCents(tx.amountCents, tx.currency, state.ratesToHKD), 'HKD')}`));
+        const rateInfo = getEffectiveTxFxRate(tx, state.ratesToHKD, state.fxRateHistory);
+        const hkdCents = toTxHkdCents(tx, state.ratesToHKD, state.fxRateHistory);
+        const rateSpan = createEl(
+          'span',
+          'fx-lock-tag tabular',
+          `≈ ${formatMoney(hkdCents, 'HKD')}（${rateInfo.isLocked ? '當日匯率' : '參考匯率'} ${rateInfo.rate}）`
+        );
+        rateSpan.title = rateInfo.isLocked ? '此筆外幣帳目已鎖定記帳當日匯率，不受日後匯率更新影響' : '此筆舊紀錄未鎖定當日匯率，暫按目前參考匯率折算';
+        subMeta.appendChild(rateSpan);
       }
       if (tx.isRecurring) {
         const statusBtn = createEl(
@@ -3482,8 +4010,8 @@
     badge.appendChild(createEl('span', '', `${arrow} ${moneyText}${pctText}`));
     if (!compact) {
       let meta = '';
-      if (dir === 'up') meta = `今日上升${delta.baselineDate ? ` · 較 ${delta.baselineDate}` : ' · 今日股票變動'}`;
-      else if (dir === 'down') meta = `今日下跌${delta.baselineDate ? ` · 較 ${delta.baselineDate}` : ' · 今日股票變動'}`;
+      if (dir === 'up') meta = `今日上升${delta.baselineDate ? ` · 較 ${delta.baselineDate}` : ' · 今日市場變動'}`;
+      else if (dir === 'down') meta = `今日下跌${delta.baselineDate ? ` · 較 ${delta.baselineDate}` : ' · 今日市場變動'}`;
       else meta = delta && delta.source === 'baseline' ? '今日基準已建立，明日起自動追蹤跳動' : '今日持平';
       badge.appendChild(createEl('span', 'forbes-delta-meta', meta));
     } else if (dir !== 'flat') {
@@ -3498,6 +4026,7 @@
     const nwBtn = document.getElementById('btn-toggle-home-networth');
     const cfBtn = document.getElementById('btn-toggle-home-cashflow');
     const cfTag = document.getElementById('home-cashflow-month-tag');
+    const cfDot = document.getElementById('home-cashflow-dot');
     if (!nwBox || !cfBox) return;
 
     const ps = state.privacySettings || DEFAULT_PRIVACY_SETTINGS;
@@ -3518,7 +4047,7 @@
     } else {
       const includeDeps = state.assetSettings ? state.assetSettings.includeActiveDeposits !== false : true;
       const agg = aggregateAssets(state.assets || [], state.passiveIncomes || [], state.ratesToHKD, { includeActiveDeposits: includeDeps });
-      const delta = calculateNetWorthDailyDelta(agg.netWorthHkdCents, state.netWorthHistory, todayStr, agg.stockDailyChangeHkdCents);
+      const delta = calculateNetWorthDailyDelta(agg.netWorthHkdCents, state.netWorthHistory, todayStr, agg.dailyMarketChangeHkdCents);
       const r = createEl('div', 'kpi-amount-row primary-row tabular');
       r.appendChild(createEl('span', 'kpi-curr-tag', 'HKD'));
       r.appendChild(createEl('span', '', formatMoney(agg.netWorthHkdCents, 'HKD')));
@@ -3528,7 +4057,13 @@
 
     const cfYear = todayDateObj.getFullYear();
     const cfMonth = todayDateObj.getMonth();
-    if (cfTag) cfTag.textContent = `${cfYear}年${cfMonth + 1}月 · 期內總支出`;
+    const cf = getMonthlyCashflowSummary(state, cfYear, cfMonth, { includeAssetIncome: true });
+    if (cfDot) cfDot.className = `dot ${cf.netHkdCents < 0 ? 'dot-expense' : 'dot-income'}`;
+    if (cfTag) {
+      cfTag.textContent = cf.assetIncomeHkdCents > 0
+        ? `${cfYear}年${cfMonth + 1}月 · 期內淨結餘（含資產收入）`
+        : `${cfYear}年${cfMonth + 1}月 · 期內淨結餘`;
+    }
     if (cfBtn) {
       cfBtn.textContent = hideCf ? '顯示' : '隱藏';
       cfBtn.setAttribute('aria-pressed', String(hideCf));
@@ -3541,8 +4076,15 @@
       cfBox.appendChild(r);
       cfBox.appendChild(createEl('div', 'kpi-hkd-ref', isAmountsHidden() ? '已開啟全局隱藏銀碼' : '已隱藏本月現金流'));
     } else {
-      const cf = getMonthlyCashflowExpense(state, cfYear, cfMonth);
-      renderKpiValues(cfBox, cf.expenseByCurrency, cf.expenseHkdCents, 'expense', cf.isMultiCurrency);
+      renderKpiValues(cfBox, cf.netByCurrency, cf.netHkdCents, 'net', cf.isMultiCurrency);
+      cfBox.appendChild(createEl('div', 'home-cf-subline tabular', `收入 ${formatMoney(cf.incomeHkdCents, 'HKD')}｜支出 ${formatMoney(cf.expenseHkdCents, 'HKD')}`));
+      if (cf.assetIncomeHkdCents > 0) {
+        const srcSet = [];
+        if (cf.assetIncomeItems.some((i) => i.sourceType === 'property_income')) srcSet.push('租金');
+        if (cf.assetIncomeItems.some((i) => i.sourceType === 'crypto_staking')) srcSet.push('質押');
+        if (cf.assetIncomeItems.some((i) => i.sourceType === 'deposit_maturity')) srcSet.push('定存');
+        cfBox.appendChild(createEl('div', 'home-cf-subline tabular', `含未同步資產收入 +${formatMoney(cf.assetIncomeHkdCents, 'HKD')}${srcSet.length > 0 ? `（${srcSet.join('／')}）` : ''}`));
+      }
       if (cf.pendingCount > 0) {
         cfBox.appendChild(createEl('div', 'kpi-hkd-ref', `尚有 ${cf.pendingCount} 筆待填金額未計入`));
       }
@@ -3579,7 +4121,7 @@
     const dayTxAll = getTransactionsInRange(state, ui.selectedDate, ui.selectedDate).sort(
       (a, b) => (b.createdAt || 0) - (a.createdAt || 0)
     );
-    const dayAgg = aggregateByCurrency(dayTxAll, state.ratesToHKD);
+    const dayAgg = aggregateByCurrency(dayTxAll, state.ratesToHKD, state.fxRateHistory);
     renderKpiValues(document.getElementById('daily-income-totals'), dayAgg.incomeByCurrency, dayAgg.incomeHkdCents, 'income', dayAgg.isMultiCurrency);
     renderKpiValues(document.getElementById('daily-expense-totals'), dayAgg.expenseByCurrency, dayAgg.expenseHkdCents, 'expense', dayAgg.isMultiCurrency);
     renderKpiValues(document.getElementById('daily-net-totals'), dayAgg.netByCurrency, dayAgg.netHkdCents, 'net', dayAgg.isMultiCurrency);
@@ -3632,19 +4174,20 @@
     for (const tx of filtered) listEl.appendChild(renderTransactionRow(tx));
   }
 
-  function renderCategoryBreakdown(containerId, noteId, txs, type) {
+  function renderCategoryBreakdown(containerId, noteId, txs, type, extraAssetItems = []) {
     const container = document.getElementById(containerId);
     const noteEl = document.getElementById(noteId);
     container.textContent = '';
 
     const filtered = txs.filter((tx) => tx.type === type && !isExcludedFromTotals(tx));
-    if (filtered.length === 0) {
+    const extras = type === 'income' && Array.isArray(extraAssetItems) ? extraAssetItems : [];
+    if (filtered.length === 0 && extras.length === 0) {
       noteEl.textContent = '無紀錄';
       container.appendChild(createEl('p', 'subtle-note', type === 'expense' ? '期內暫無已確定支出紀錄。' : '期內暫無已確定收入紀錄。'));
       return;
     }
 
-    const currenciesUsed = Array.from(new Set(filtered.map((t) => t.currency)));
+    const currenciesUsed = Array.from(new Set([...filtered.map((t) => t.currency), ...extras.map((e) => e.currency)]));
     const singleCurrency = currenciesUsed.length === 1 ? currenciesUsed[0] : null;
     noteEl.textContent = singleCurrency ? `以 ${singleCurrency} 計算` : '折算港幣參考';
 
@@ -3652,12 +4195,27 @@
     let total = 0;
 
     for (const tx of filtered) {
-      const val = singleCurrency ? tx.amountCents : toHkdCents(tx.amountCents, tx.currency, state.ratesToHKD);
+      const val = singleCurrency ? tx.amountCents : toTxHkdCents(tx, state.ratesToHKD, state.fxRateHistory);
       total += val;
-      const entry = byCat.get(tx.categoryId) || { id: tx.categoryId, count: 0, total: 0 };
+      const entry = byCat.get(tx.categoryId) || { id: tx.categoryId, label: getCategoryName(tx.categoryId, type), count: 0, total: 0 };
       entry.count += 1;
       entry.total += val;
       byCat.set(tx.categoryId, entry);
+    }
+
+    for (const ai of extras) {
+      const val = singleCurrency ? ai.amountCents : ai.hkdCents;
+      total += val;
+      const catKey = ai.sourceType === 'property_income' ? 'asset_rent' : ai.sourceType === 'crypto_staking' ? 'asset_staking' : 'asset_deposit';
+      const catLabel = ai.sourceType === 'property_income'
+        ? '房產租金收入（未同步資產）'
+        : ai.sourceType === 'crypto_staking'
+        ? '加密貨幣質押月息（預估）'
+        : '本月到期定存利息（未結算）';
+      const entry = byCat.get(catKey) || { id: catKey, label: catLabel, count: 0, total: 0 };
+      entry.count += 1;
+      entry.total += val;
+      byCat.set(catKey, entry);
     }
 
     const displayCurr = singleCurrency || 'HKD';
@@ -3665,7 +4223,7 @@
       const pct = total > 0 ? Math.round((item.total / total) * 1000) / 10 : 0;
       const wrap = createEl('div', 'breakdown-item');
       const head = createEl('div', 'breakdown-item-head');
-      const catSpan = createEl('span', 'breakdown-cat', getCategoryName(item.id, type));
+      const catSpan = createEl('span', 'breakdown-cat', item.label);
       catSpan.appendChild(createEl('span', 'breakdown-count tabular', `${item.count} 筆`));
       const valSpan = createEl('span', 'breakdown-value tabular', formatMoney(item.total, displayCurr));
       valSpan.appendChild(createEl('span', 'breakdown-pct', `${pct.toFixed(1)}%`));
@@ -3710,24 +4268,40 @@
     document.getElementById('summary-month-stepper').hidden = ui.summaryScope !== 'month';
     document.getElementById('summary-month-label').textContent = formatMonthLabel(ui.summaryYear, ui.summaryMonth);
     document.getElementById('toggle-hkd-ref').checked = state.showHKDEquivalent;
+    const includeAssetChk = document.getElementById('toggle-summary-include-asset-income');
+    const includeAssetIncome = state.summaryIncludeAssetIncome !== false;
+    if (includeAssetChk) {
+      includeAssetChk.checked = includeAssetIncome;
+      includeAssetChk.disabled = ui.summaryScope !== 'month';
+    }
 
     const noteBanner = document.getElementById('summary-all-rec-note');
     let scopedTx = [];
     const notes = [];
+    let agg = null;
+    let extraAssetIncomeItems = [];
 
     if (ui.summaryScope === 'month') {
       const mStart = formatLocalDate(new Date(ui.summaryYear, ui.summaryMonth, 1));
       const mEnd = formatLocalDate(new Date(ui.summaryYear, ui.summaryMonth, daysInMonth(ui.summaryYear, ui.summaryMonth)));
       scopedTx = getTransactionsInRange(state, mStart, mEnd);
+      const mCf = getMonthlyCashflowSummary(state, ui.summaryYear, ui.summaryMonth, { includeAssetIncome });
+      agg = mCf;
+      extraAssetIncomeItems = mCf.assetIncomeItems || [];
+      if (extraAssetIncomeItems.length > 0) {
+        const previewLabels = extraAssetIncomeItems.slice(0, 3).map((i) => i.label).join('、');
+        const more = extraAssetIncomeItems.length > 3 ? ` 等 ${extraAssetIncomeItems.length} 項` : '';
+        notes.push(`本月已自動計入未同步資產收入 +${formatMoney(mCf.assetIncomeHkdCents, 'HKD')}（${previewLabels}${more}）；已同步至固定收支的項目不會重複計算。`);
+      }
     } else {
       const scopeRes = getAllScopeBounds(state, ui.selectedDate > todayStr ? ui.selectedDate : todayStr, ui.searchStart, ui.searchEnd);
       scopedTx = scopeRes.items;
+      agg = aggregateByCurrency(scopedTx, state.ratesToHKD, state.fxRateHistory);
       if (scopeRes.hasNever && !ui.searchEnd) {
         notes.push(`無結束日期的固定項目已展開至 ${scopeRes.defaultEnd}；切換「按月檢視」可瀏覽任意未來月份。`);
       }
     }
 
-    const agg = aggregateByCurrency(scopedTx, state.ratesToHKD);
     if (agg.pendingCount > 0) {
       notes.push(`期內尚有 ${agg.pendingCount} 筆「待填金額」的浮動帳單未計入總計。`);
     }
@@ -3742,7 +4316,7 @@
     renderKpiValues(document.getElementById('summary-expense-totals'), agg.expenseByCurrency, agg.expenseHkdCents, 'expense', agg.isMultiCurrency);
     renderKpiValues(document.getElementById('summary-net-totals'), agg.netByCurrency, agg.netHkdCents, 'net', agg.isMultiCurrency);
     renderCategoryBreakdown('expense-breakdown-list', 'expense-breakdown-note', scopedTx, 'expense');
-    renderCategoryBreakdown('income-breakdown-list', 'income-breakdown-note', scopedTx, 'income');
+    renderCategoryBreakdown('income-breakdown-list', 'income-breakdown-note', scopedTx, 'income', extraAssetIncomeItems);
     renderPersonBreakdown(scopedTx);
 
     populateSearchCategoryOptions();
@@ -3806,7 +4380,7 @@
     let total = 0;
 
     for (const tx of filtered) {
-      const val = singleCurrency ? tx.amountCents : toHkdCents(tx.amountCents, tx.currency, state.ratesToHKD);
+      const val = singleCurrency ? tx.amountCents : toTxHkdCents(tx, state.ratesToHKD, state.fxRateHistory);
       total += val;
       const key = tx.personId && getPersonName(tx.personId) ? tx.personId : '__none__';
       const entry = byPerson.get(key) || { key, label: key === '__none__' ? '未標記' : getPersonName(key), count: 0, total: 0 };
@@ -4358,12 +4932,16 @@
     const shouldRecordIncome = document.getElementById('settle-record-income').checked && !dep.linkedTransactionId && actualCents > 0;
     if (shouldRecordIncome) {
       const txId = `tx_int_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const txFx = dep.currency !== 'HKD'
+        ? resolveFxRateForDate(dep.currency, dep.endDate, state.fxRateHistory, state.ratesToHKD)
+        : null;
       state.transactions.push({
         id: txId,
         type: 'income',
         date: dep.endDate,
         currency: dep.currency,
         amountCents: actualCents,
+        ...(txFx !== null ? { fxRateToHKD: txFx } : {}),
         categoryId: 'deposit_interest',
         personId: dep.personId || '',
         note: `${dep.institution} 定存利息（${dep.startDate}–${dep.endDate}，${dep.annualRatePercent}%）`,
@@ -5154,18 +5732,36 @@
         }
         const startRaw = document.getElementById('asset-crypto-staking-start').value;
         const stakingStartDate = parseLocalDate(startRaw) ? startRaw : '';
-        payload = {
+        const cleanQty = Math.round(cryptoQuantity * 1e8) / 1e8;
+        const manualUnitPrice = Math.round(((currentValueCents / 100) / cleanQty) * 1e6) / 1e6;
+        const prevHist = existing && existing.otherCategory === 'crypto' && existing.cryptoSymbol === cryptoSymbol
+          ? normalizeCryptoPriceHistory(existing.cryptoPriceHistory)
+          : [];
+        const baseCrypto = {
           ...payload,
           otherCategory: 'crypto',
           buyDate: parseLocalDate(buyDate) ? buyDate : '',
           costCents,
           currentValueCents,
           cryptoSymbol,
-          cryptoQuantity: Math.round(cryptoQuantity * 1e8) / 1e8,
+          cryptoQuantity: cleanQty,
           isStaking,
           stakingApyPct,
           stakingStartDate,
+          cryptoUnitPrice: manualUnitPrice,
+          cryptoPriceDate: formatLocalDate(new Date()),
+          cryptoPriceSource: '手動更新',
+          cryptoPriceHistory: prevHist,
         };
+        const valueChanged = !existing || existing.currentValueCents !== currentValueCents || existing.cryptoQuantity !== cleanQty || existing.cryptoSymbol !== cryptoSymbol;
+        payload = valueChanged
+          ? applyCryptoPriceUpdate(baseCrypto, manualUnitPrice, formatLocalDate(new Date()), '手動更新')
+          : {
+              ...baseCrypto,
+              cryptoUnitPrice: existing.cryptoUnitPrice || manualUnitPrice,
+              cryptoPriceDate: existing.cryptoPriceDate || formatLocalDate(new Date()),
+              cryptoPriceSource: existing.cryptoPriceSource || '手動更新',
+            };
       } else {
         payload = {
           ...payload,
@@ -5689,11 +6285,21 @@
       stakingApyPct = Math.round(apy * 10000) / 10000;
     }
     const startRaw = document.getElementById('crypto-modal-staking-start').value;
-    asset.cryptoQuantity = Math.round(qty * 1e8) / 1e8;
+    const cleanQty = Math.round(qty * 1e8) / 1e8;
+    const valChanged = asset.currentValueCents !== valCents || asset.cryptoQuantity !== cleanQty;
+    asset.cryptoQuantity = cleanQty;
     asset.currentValueCents = valCents;
     asset.isStaking = isStaking;
     asset.stakingApyPct = stakingApyPct;
     asset.stakingStartDate = isStaking && parseLocalDate(startRaw) ? startRaw : '';
+    if (valChanged) {
+      const unitP = Math.round(((valCents / 100) / cleanQty) * 1e6) / 1e6;
+      const updated = applyCryptoPriceUpdate(asset, unitP, formatLocalDate(new Date()), '手動更新');
+      asset.cryptoUnitPrice = updated.cryptoUnitPrice;
+      asset.cryptoPriceDate = updated.cryptoPriceDate;
+      asset.cryptoPriceSource = updated.cryptoPriceSource;
+      asset.cryptoPriceHistory = updated.cryptoPriceHistory;
+    }
     asset.updatedAt = Date.now();
     saveState();
     closeModal('modal-crypto-staking');
@@ -5898,6 +6504,14 @@
     const totalItemsCount = assets.length + (includeDeps ? agg.activeDepositsCount : 0);
     document.getElementById('assets-stats-count').textContent = `資產 ${totalItemsCount} 項`;
     document.getElementById('assets-stats-stock-date').textContent = agg.latestStockCloseDate ? `股票收市日：${agg.latestStockCloseDate}` : '股票收市日：—';
+    const cryptoDateEl = document.getElementById('assets-stats-crypto-date');
+    if (cryptoDateEl) {
+      cryptoDateEl.textContent = agg.latestCryptoPriceDate ? `幣價更新：${agg.latestCryptoPriceDate}` : '幣價更新：—';
+    }
+    const cryptoAutoChk = document.getElementById('toggle-crypto-auto-update');
+    if (cryptoAutoChk) {
+      cryptoAutoChk.checked = !state.cryptoAutoSettings || state.cryptoAutoSettings.autoUpdateEnabled !== false;
+    }
 
     document.querySelectorAll('[data-asset-filter]').forEach((btn) => {
       btn.classList.toggle('is-active', btn.dataset.assetFilter === ui.assetFilter);
@@ -5906,7 +6520,7 @@
     // KPI 1: Net Worth (Forbes-style daily ticker)
     const kpiNet = document.getElementById('assets-kpi-net');
     kpiNet.textContent = '';
-    const delta = calculateNetWorthDailyDelta(agg.netWorthHkdCents, state.netWorthHistory, todayStr, agg.stockDailyChangeHkdCents);
+    const delta = calculateNetWorthDailyDelta(agg.netWorthHkdCents, state.netWorthHistory, todayStr, agg.dailyMarketChangeHkdCents);
     const tickCls = ui.lastAssetsNetWorthCents !== null && ui.lastAssetsNetWorthCents !== agg.netWorthHkdCents
       ? (agg.netWorthHkdCents > ui.lastAssetsNetWorthCents ? ' forbes-tick-up' : ' forbes-tick-down')
       : '';
@@ -5935,7 +6549,8 @@
     pnlRow.appendChild(createEl('span', 'kpi-curr-tag', 'HKD'));
     pnlRow.appendChild(createEl('span', '', formatMoney(agg.totalPnlHkdCents, 'HKD', { signed: true })));
     kpiPnl.appendChild(pnlRow);
-    kpiPnl.appendChild(createEl('div', 'kpi-hkd-ref tabular', `股票單日 ${formatMoney(agg.stockDailyChangeHkdCents, 'HKD', { signed: true })}｜股票累計 ${formatMoney(agg.stockPnlHkdCents, 'HKD', { signed: true })}`));
+    const cryptoDayPart = agg.cryptoDailyChangeHkdCents !== 0 ? `｜幣價單日 ${formatMoney(agg.cryptoDailyChangeHkdCents, 'HKD', { signed: true })}` : '';
+    kpiPnl.appendChild(createEl('div', 'kpi-hkd-ref tabular', `股票單日 ${formatMoney(agg.stockDailyChangeHkdCents, 'HKD', { signed: true })}${cryptoDayPart}｜股票累計 ${formatMoney(agg.stockPnlHkdCents, 'HKD', { signed: true })}`));
 
     // Allocation breakdown
     const allocList = document.getElementById('assets-allocation-list');
@@ -6248,8 +6863,17 @@
               }
               tr.appendChild(tdCost);
 
-              const tdVal = createEl('td', 'num-col', formatMoney(a.currentValueCents, a.currency));
-              tdVal.style.fontWeight = '700';
+              const tdVal = createEl('td', 'num-col');
+              const valMain = createEl('div', '', formatMoney(a.currentValueCents, a.currency));
+              valMain.style.fontWeight = '700';
+              tdVal.appendChild(valMain);
+              if (isCrypto) {
+                const pMeta = [a.cryptoPriceDate ? `更新：${a.cryptoPriceDate}` : '', a.cryptoPriceSource || ''].filter(Boolean).join(' · ');
+                if (pMeta) tdVal.appendChild(createEl('div', 'deposit-note-sub tabular', pMeta));
+                if (m.crypto.dailyChangeCents !== null) {
+                  tdVal.appendChild(createEl('div', `deposit-note-sub tabular ${getPnlClass(m.crypto.dailyChangeCents)}`, `單日 ${formatSignedPnl(m.crypto.dailyChangeCents, a.currency, m.crypto.dailyChangePct)}`));
+                }
+              }
               tr.appendChild(tdVal);
 
               const tdPnl = createEl('td', 'num-col');
@@ -6470,22 +7094,52 @@
 
     if (ui.editingRuleId) {
       state.recurringRules = state.recurringRules.filter((r) => r.id !== ui.editingRuleId);
+      const newTxId = `tx_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const txFx = ui.formCurrency !== 'HKD'
+        ? resolveFxRateForDate(ui.formCurrency, dateVal, state.fxRateHistory, state.ratesToHKD)
+        : null;
       state.transactions.push({
-        id: `tx_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        type: ui.formType, date: dateVal, currency: ui.formCurrency, amountCents, categoryId: ui.formCategoryId, personId: ui.formPersonId || '', note: noteVal, createdAt: Date.now(),
+        id: newTxId,
+        type: ui.formType, date: dateVal, currency: ui.formCurrency, amountCents,
+        ...(txFx !== null ? { fxRateToHKD: txFx } : {}),
+        categoryId: ui.formCategoryId, personId: ui.formPersonId || '', note: noteVal, createdAt: Date.now(),
       });
+      if (ui.formCurrency !== 'HKD' && dateVal < formatLocalDate(new Date()) && !(state.fxRateHistory && state.fxRateHistory[dateVal] && state.fxRateHistory[dateVal][ui.formCurrency] > 0)) {
+        backfillTxHistoricalFxRate(newTxId, dateVal, ui.formCurrency);
+      }
       showToast('已將固定項目轉為單次紀錄');
     } else if (ui.editingId) {
       const idx = state.transactions.findIndex((t) => t.id === ui.editingId);
       if (idx !== -1) {
-        state.transactions[idx] = { ...state.transactions[idx], type: ui.formType, date: dateVal, currency: ui.formCurrency, amountCents, categoryId: ui.formCategoryId, personId: ui.formPersonId || '', note: noteVal };
+        const existingTx = state.transactions[idx];
+        const nextObj = { ...existingTx, type: ui.formType, date: dateVal, currency: ui.formCurrency, amountCents, categoryId: ui.formCategoryId, personId: ui.formPersonId || '', note: noteVal };
+        if (ui.formCurrency === 'HKD') {
+          delete nextObj.fxRateToHKD;
+        } else if (dateVal === existingTx.date && ui.formCurrency === existingTx.currency && Number(existingTx.fxRateToHKD) > 0) {
+          nextObj.fxRateToHKD = existingTx.fxRateToHKD;
+        } else {
+          nextObj.fxRateToHKD = resolveFxRateForDate(ui.formCurrency, dateVal, state.fxRateHistory, state.ratesToHKD);
+          if (dateVal < formatLocalDate(new Date()) && !(state.fxRateHistory && state.fxRateHistory[dateVal] && state.fxRateHistory[dateVal][ui.formCurrency] > 0)) {
+            backfillTxHistoricalFxRate(existingTx.id, dateVal, ui.formCurrency);
+          }
+        }
+        state.transactions[idx] = nextObj;
       }
       showToast('已更新帳目紀錄');
     } else {
+      const newTxId = `tx_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const txFx = ui.formCurrency !== 'HKD'
+        ? resolveFxRateForDate(ui.formCurrency, dateVal, state.fxRateHistory, state.ratesToHKD)
+        : null;
       state.transactions.push({
-        id: `tx_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        type: ui.formType, date: dateVal, currency: ui.formCurrency, amountCents, categoryId: ui.formCategoryId, personId: ui.formPersonId || '', note: noteVal, createdAt: Date.now(),
+        id: newTxId,
+        type: ui.formType, date: dateVal, currency: ui.formCurrency, amountCents,
+        ...(txFx !== null ? { fxRateToHKD: txFx } : {}),
+        categoryId: ui.formCategoryId, personId: ui.formPersonId || '', note: noteVal, createdAt: Date.now(),
       });
+      if (ui.formCurrency !== 'HKD' && dateVal < formatLocalDate(new Date()) && !(state.fxRateHistory && state.fxRateHistory[dateVal] && state.fxRateHistory[dateVal][ui.formCurrency] > 0)) {
+        backfillTxHistoricalFxRate(newTxId, dateVal, ui.formCurrency);
+      }
       showToast(`已新增 ${ui.formType === 'income' ? '收入' : '支出'}：${formatMoney(amountCents, ui.formCurrency)}`);
     }
 
@@ -6583,13 +7237,21 @@
     }
 
     const currency = document.getElementById('fill-bill-currency').value;
+    const finalCurr = CURRENCIES[currency] ? currency : rule.currency;
     const note = document.getElementById('fill-bill-note').value.trim();
     const paid = document.getElementById('fill-bill-paid').checked;
 
     if (!rule.occurrences || typeof rule.occurrences !== 'object') rule.occurrences = {};
+    const prevOcc = rule.occurrences[pending.date];
+    const occFx = finalCurr === 'HKD'
+      ? null
+      : prevOcc && prevOcc.currency === finalCurr && Number(prevOcc.fxRateToHKD) > 0
+      ? Number(prevOcc.fxRateToHKD)
+      : resolveFxRateForDate(finalCurr, pending.date, state.fxRateHistory, state.ratesToHKD);
     rule.occurrences[pending.date] = {
       amountCents: cents,
-      currency: CURRENCIES[currency] ? currency : rule.currency,
+      currency: finalCurr,
+      ...(occFx !== null ? { fxRateToHKD: occFx } : {}),
       note,
       paid,
       paidAt: paid ? Date.now() : null,
@@ -6732,12 +7394,14 @@
       if (!Array.isArray(state.netWorthHistory) || state.netWorthHistory.length === 0) {
         state.netWorthHistory = demo.netWorthHistory || [];
       }
+      state.fxRateHistory = normalizeFxRateHistory({ ...(demo.fxRateHistory || {}), ...(state.fxRateHistory || {}) });
     } else {
       state.transactions = demo.transactions;
       state.recurringRules = demo.recurringRules;
       state.passiveIncomes = demo.passiveIncomes || [];
       state.assets = demo.assets || [];
       state.netWorthHistory = demo.netWorthHistory || [];
+      state.fxRateHistory = normalizeFxRateHistory(demo.fxRateHistory || {});
     }
     saveState();
     closeModal('modal-demo');
@@ -6745,11 +7409,257 @@
     showToast(`${mode === 'merge' ? '已合併加入' : '已載入'} ${demo.transactions.length} 筆紀錄、${demo.recurringRules.length} 項固定收支、${(demo.passiveIncomes || []).length} 筆定存及 ${(demo.assets || []).length} 項資產`);
   }
 
+  let fxSyncInFlight = false;
+  let cryptoSyncInFlight = false;
+  const historicalFxInFlight = new Map();
+
+  async function fetchJsonWithTimeout(url, timeoutMs = 10000) {
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    try {
+      const resp = await fetch(url, { signal: ctrl ? ctrl.signal : undefined, cache: 'no-store' });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      return await resp.json();
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  function renderFxAutoStatus(customNote = '') {
+    const statusEl = document.getElementById('fx-auto-status');
+    const toggleEl = document.getElementById('toggle-fx-auto-update');
+    const fxs = state.fxAutoSettings || DEFAULT_FX_AUTO_SETTINGS;
+    if (toggleEl) toggleEl.checked = fxs.autoUpdateEnabled !== false;
+    if (!statusEl) return;
+    if (customNote) {
+      statusEl.textContent = customNote;
+      return;
+    }
+    if (fxs.lastUpdatedDate) {
+      const timeText = fxs.lastUpdatedAt ? formatLocalDateTime(new Date(fxs.lastUpdatedAt)) : fxs.lastUpdatedDate;
+      statusEl.textContent = `最近自動更新：${timeText}${fxs.source ? `（${fxs.source}）` : ''} · 歷史外幣帳目鎖定記帳當日匯率`;
+    } else {
+      statusEl.textContent = '尚未自動更新 · 匯率資料來源：ExchangeRate-API / Currency API';
+    }
+  }
+
+  async function fetchLatestFxRates({ force = false, silent = false } = {}) {
+    if (fxSyncInFlight) return false;
+    const curToday = formatLocalDate(new Date());
+    if (!state.fxAutoSettings) state.fxAutoSettings = { ...DEFAULT_FX_AUTO_SETTINGS };
+    if (!force && state.fxAutoSettings.autoUpdateEnabled === false) return false;
+    if (!force && state.fxAutoSettings.lastUpdatedDate === curToday) return false;
+
+    fxSyncInFlight = true;
+    const btn = document.getElementById('btn-fetch-fx-now');
+    if (btn) { btn.disabled = true; btn.textContent = '更新中…'; }
+    if (!silent) renderFxAutoStatus('正在讀取今日最新匯率…');
+
+    try {
+      let parsed = null;
+      let sourceLabel = '';
+      const sources = [
+        { url: 'https://open.er-api.com/v6/latest/HKD', parser: parseOpenErApiRates, label: 'ExchangeRate-API' },
+        { url: 'https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/hkd.min.json', parser: parseFawazCurrencyRates, label: 'Currency API (CDN)' },
+        { url: 'https://latest.currency-api.pages.dev/v1/currencies/hkd.min.json', parser: parseFawazCurrencyRates, label: 'Currency API' },
+      ];
+      for (const s of sources) {
+        try {
+          const json = await fetchJsonWithTimeout(s.url, 9000);
+          const res = s.parser(json);
+          if (res && res.rates) {
+            parsed = res;
+            sourceLabel = s.label;
+            break;
+          }
+        } catch {}
+      }
+      if (!parsed) throw new Error('所有匯率介面暫時無法連線');
+
+      state.ratesToHKD = { ...state.ratesToHKD, ...parsed.rates, HKD: 1 };
+      state.fxRateHistory = upsertFxRateSnapshot(state.fxRateHistory, curToday, state.ratesToHKD);
+      state.fxAutoSettings = {
+        ...state.fxAutoSettings,
+        lastUpdatedDate: curToday,
+        lastUpdatedAt: Date.now(),
+        source: sourceLabel,
+      };
+      saveState();
+
+      for (const code of CURRENCY_ORDER) {
+        if (code === 'HKD') continue;
+        const inp = document.getElementById(`fx-rate-${code}`);
+        if (inp && state.ratesToHKD[code] > 0) inp.value = String(state.ratesToHKD[code]);
+      }
+      renderFxAutoStatus();
+      updateAmountHint();
+      renderCurrentView();
+      if (!silent) {
+        showToast(`已更新今日匯率（1 USD ≈ ${state.ratesToHKD.USD} HKD，1 CNY ≈ ${state.ratesToHKD.CNY} HKD）`);
+      }
+      return true;
+    } catch {
+      renderFxAutoStatus('目前無法連線匯率介面，暫保留現有參考匯率（稍後會自動重試）。');
+      if (!silent) showToast('更新匯率失敗，暫保留現有參考匯率');
+      return false;
+    } finally {
+      fxSyncInFlight = false;
+      if (btn) { btn.disabled = false; btn.textContent = '立即更新今日匯率'; }
+    }
+  }
+
+  async function fetchHistoricalFxRateForDate(dateStr) {
+    if (!parseLocalDate(dateStr)) return null;
+    if (state.fxRateHistory && state.fxRateHistory[dateStr]) return state.fxRateHistory[dateStr];
+    if (historicalFxInFlight.has(dateStr)) return historicalFxInFlight.get(dateStr);
+
+    const promise = (async () => {
+      const urls = [
+        `https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@${dateStr}/v1/currencies/hkd.min.json`,
+        `https://${dateStr}.currency-api.pages.dev/v1/currencies/hkd.min.json`,
+      ];
+      for (const url of urls) {
+        try {
+          const json = await fetchJsonWithTimeout(url, 8000);
+          const parsed = parseFawazCurrencyRates(json);
+          if (parsed && parsed.rates) {
+            state.fxRateHistory = upsertFxRateSnapshot(state.fxRateHistory, dateStr, parsed.rates);
+            saveState();
+            updateAmountHint();
+            return state.fxRateHistory[dateStr] || parsed.rates;
+          }
+        } catch {}
+      }
+      return null;
+    })();
+
+    historicalFxInFlight.set(dateStr, promise);
+    try {
+      return await promise;
+    } finally {
+      historicalFxInFlight.delete(dateStr);
+    }
+  }
+
+  async function backfillTxHistoricalFxRate(txId, dateStr, currency) {
+    if (!txId || !dateStr || !currency || currency === 'HKD') return;
+    const histRates = await fetchHistoricalFxRateForDate(dateStr);
+    if (!histRates || !(histRates[currency] > 0)) return;
+    const tx = state.transactions.find((t) => t.id === txId);
+    if (!tx || tx.date !== dateStr || tx.currency !== currency) return;
+    tx.fxRateToHKD = histRates[currency];
+    saveState();
+    renderCurrentView();
+    showToast(`已補抓 ${dateStr} 歷史匯率：1 ${currency} = ${histRates[currency]} HKD`);
+  }
+
+  async function fetchLatestCryptoPrices({ force = false, silent = false } = {}) {
+    if (cryptoSyncInFlight) return false;
+    const curToday = formatLocalDate(new Date());
+    if (!state.cryptoAutoSettings) state.cryptoAutoSettings = { ...DEFAULT_CRYPTO_AUTO_SETTINGS };
+    const cryptoAssets = (state.assets || []).filter((a) => a.assetType === 'other' && a.otherCategory === 'crypto' && a.cryptoSymbol);
+    if (cryptoAssets.length === 0) {
+      if (!silent) showToast('目前沒有加密貨幣資產可供更新價格');
+      return false;
+    }
+    if (!force && state.cryptoAutoSettings.autoUpdateEnabled === false) return false;
+    if (!force && state.cryptoAutoSettings.lastUpdatedDate === curToday) return false;
+
+    cryptoSyncInFlight = true;
+    const btn = document.getElementById('btn-refresh-crypto-prices');
+    if (btn) { btn.disabled = true; btn.textContent = '更新幣價中…'; }
+
+    try {
+      const updatedMap = new Map();
+      const missingAssets = [];
+      let fawazJson = null;
+      let primarySource = '';
+      const fawazUrls = [
+        { url: 'https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/hkd.min.json', label: 'Currency API' },
+        { url: 'https://latest.currency-api.pages.dev/v1/currencies/hkd.min.json', label: 'Currency API' },
+      ];
+      for (const s of fawazUrls) {
+        try {
+          const json = await fetchJsonWithTimeout(s.url, 9000);
+          if (json && json.hkd) { fawazJson = json; primarySource = s.label; break; }
+        } catch {}
+      }
+
+      if (fawazJson) {
+        for (const a of cryptoAssets) {
+          const sym = String(a.cryptoSymbol || '').toUpperCase();
+          const res = extractFawazCryptoPrices(fawazJson, [sym], a.currency, state.ratesToHKD);
+          if (res[sym] > 0) updatedMap.set(a.id, { price: res[sym], source: primarySource });
+          else missingAssets.push(a);
+        }
+      } else {
+        for (const a of cryptoAssets) missingAssets.push(a);
+      }
+
+      if (missingAssets.length > 0) {
+        const cgIds = Array.from(new Set(missingAssets.map((a) => COINGECKO_SYMBOL_MAP[String(a.cryptoSymbol || '').toUpperCase()]).filter(Boolean)));
+        if (cgIds.length > 0) {
+          try {
+            const vs = CURRENCY_ORDER.map((c) => c.toLowerCase()).join(',');
+            const cgJson = await fetchJsonWithTimeout(`https://api.coingecko.com/api/v3/simple/price?ids=${encodeURIComponent(cgIds.join(','))}&vs_currencies=${encodeURIComponent(vs)}`, 9000);
+            for (const a of missingAssets) {
+              const p = extractCoinGeckoCryptoPrices(cgJson, a.cryptoSymbol, a.currency);
+              if (p > 0) updatedMap.set(a.id, { price: p, source: 'CoinGecko' });
+            }
+          } catch {}
+        }
+      }
+
+      if (updatedMap.size === 0) throw new Error('未能取得任何對應幣種價格');
+
+      const updatedSymbols = [];
+      state.assets = (state.assets || []).map((a) => {
+        const hit = updatedMap.get(a.id);
+        if (!hit) return a;
+        updatedSymbols.push(a.cryptoSymbol);
+        return applyCryptoPriceUpdate(a, hit.price, curToday, hit.source);
+      });
+      const sourcesUsed = Array.from(new Set(Array.from(updatedMap.values()).map((v) => v.source))).join(' / ');
+      state.cryptoAutoSettings = {
+        ...state.cryptoAutoSettings,
+        lastUpdatedDate: curToday,
+        lastUpdatedAt: Date.now(),
+        source: sourcesUsed,
+      };
+      saveState();
+      renderCurrentView();
+      const unmatchedCount = cryptoAssets.length - updatedMap.size;
+      if (!silent) {
+        const uniqueSyms = Array.from(new Set(updatedSymbols)).join('、');
+        showToast(`已更新 ${updatedMap.size} 項加密貨幣價格（${uniqueSyms}）${unmatchedCount > 0 ? `，${unmatchedCount} 項未識別` : ''}`);
+      }
+      return true;
+    } catch {
+      if (!silent) showToast('更新加密貨幣價格失敗，暫保留現有估值');
+      return false;
+    } finally {
+      cryptoSyncInFlight = false;
+      if (btn) { btn.disabled = false; btn.textContent = '更新加密貨幣價格'; }
+    }
+  }
+
+  async function runDailyAutoSync() {
+    if (!state.fxAutoSettings) state.fxAutoSettings = { ...DEFAULT_FX_AUTO_SETTINGS };
+    if (!state.cryptoAutoSettings) state.cryptoAutoSettings = { ...DEFAULT_CRYPTO_AUTO_SETTINGS };
+    if (state.fxAutoSettings.autoUpdateEnabled !== false) {
+      await fetchLatestFxRates({ force: false, silent: true });
+    }
+    if (state.cryptoAutoSettings.autoUpdateEnabled !== false) {
+      await fetchLatestCryptoPrices({ force: false, silent: true });
+    }
+  }
+
   function openFxModal() {
     const container = document.getElementById('fx-rates-form');
     container.textContent = '';
     document.getElementById('fx-show-hkd-checkbox').checked = state.showHKDEquivalent;
     document.getElementById('fx-error').hidden = true;
+    renderFxAutoStatus();
     for (const code of CURRENCY_ORDER) {
       if (code === 'HKD') continue;
       const item = createEl('div', 'fx-item');
@@ -6778,12 +7688,18 @@
       nextRates[inp.dataset.currency] = val;
     }
     state.ratesToHKD = nextRates;
+    state.fxRateHistory = upsertFxRateSnapshot(state.fxRateHistory, formatLocalDate(new Date()), nextRates);
+    const autoChk = document.getElementById('toggle-fx-auto-update');
+    if (autoChk) {
+      if (!state.fxAutoSettings) state.fxAutoSettings = { ...DEFAULT_FX_AUTO_SETTINGS };
+      state.fxAutoSettings.autoUpdateEnabled = autoChk.checked;
+    }
     state.showHKDEquivalent = document.getElementById('fx-show-hkd-checkbox').checked;
     saveState();
     closeModal('modal-fx');
     updateAmountHint();
     renderCurrentView();
-    showToast('已更新參考匯率設定');
+    showToast('已更新參考匯率設定（歷史外幣帳目保留記帳當日匯率）');
   }
 
   function triggerDownload(content, filename, mimeType) {
@@ -6804,8 +7720,8 @@
   function handleExportCsv() {
     const allItems = getAllScopeBounds(state, ui.selectedDate > todayStr ? ui.selectedDate : todayStr, '', '').items;
     if (allItems.length === 0) { setExportFeedback('目前沒有帳目可供匯出。', true); return; }
-    triggerDownload(generateCsv(allItems, getCategoryName, state.ratesToHKD, getPersonName), `ledger_${todayStr}.csv`, 'text/csv;charset=utf-8');
-    setExportFeedback(`已匯出 ${allItems.length} 筆紀錄（含展開的固定項目與繳費狀態）為 CSV。`);
+    triggerDownload(generateCsv(allItems, getCategoryName, state.ratesToHKD, getPersonName, state.fxRateHistory), `ledger_${todayStr}.csv`, 'text/csv;charset=utf-8');
+    setExportFeedback(`已匯出 ${allItems.length} 筆紀錄（含展開的固定項目、記帳匯率與繳費狀態）為 CSV。`);
   }
 
   function hasFileSystemAccess() {
@@ -7095,6 +8011,7 @@
 
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState !== 'visible') return;
+      runDailyAutoSync();
       if (state.backupSettings && state.backupSettings.autoBackupEnabled === false) return;
       const last = (state.backupSettings && state.backupSettings.lastBackupAt) || 0;
       if (Date.now() - last >= AUTO_BACKUP_INTERVAL_MS) {
@@ -7233,7 +8150,14 @@
     document.getElementById('type-income').addEventListener('click', () => {
       if (ui.formType !== 'income') { ui.formType = 'income'; ui.formCategoryId = 'salary'; renderFormState(); }
     });
-    document.getElementById('tx-date').addEventListener('change', renderRecurrencePreview);
+    document.getElementById('tx-date').addEventListener('change', (e) => {
+      renderRecurrencePreview();
+      updateAmountHint();
+      const d = e.target.value;
+      if (ui.formCurrency !== 'HKD' && parseLocalDate(d) && d < formatLocalDate(new Date()) && !(state.fxRateHistory && state.fxRateHistory[d] && state.fxRateHistory[d][ui.formCurrency] > 0)) {
+        fetchHistoricalFxRateForDate(d);
+      }
+    });
 
     document.getElementById('tx-recurrence-freq').addEventListener('change', (e) => {
       const wasNone = ui.recFreq === 'none';
@@ -7317,10 +8241,24 @@
     });
 
     document.querySelectorAll('.currency-pill').forEach((btn) => {
-      btn.addEventListener('click', () => { ui.formCurrency = btn.dataset.currency; renderFormState(); });
+      btn.addEventListener('click', () => {
+        ui.formCurrency = btn.dataset.currency;
+        renderFormState();
+        const d = document.getElementById('tx-date').value;
+        if (ui.formCurrency !== 'HKD' && parseLocalDate(d) && d < formatLocalDate(new Date()) && !(state.fxRateHistory && state.fxRateHistory[d] && state.fxRateHistory[d][ui.formCurrency] > 0)) {
+          fetchHistoricalFxRateForDate(d);
+        }
+      });
     });
     document.getElementById('tx-currency-more').addEventListener('change', (e) => {
-      if (e.target.value) { ui.formCurrency = e.target.value; renderFormState(); }
+      if (e.target.value) {
+        ui.formCurrency = e.target.value;
+        renderFormState();
+        const d = document.getElementById('tx-date').value;
+        if (ui.formCurrency !== 'HKD' && parseLocalDate(d) && d < formatLocalDate(new Date()) && !(state.fxRateHistory && state.fxRateHistory[d] && state.fxRateHistory[d][ui.formCurrency] > 0)) {
+          fetchHistoricalFxRateForDate(d);
+        }
+      }
     });
     document.getElementById('tx-amount').addEventListener('input', () => { hideFormError(); updateAmountHint(); });
     document.getElementById('tx-form').addEventListener('submit', handleFormSubmit);
@@ -7381,6 +8319,11 @@
     document.getElementById('toggle-hkd-ref').addEventListener('change', (e) => {
       state.showHKDEquivalent = e.target.checked; saveState(); updateAmountHint(); renderCurrentView();
     });
+    document.getElementById('toggle-summary-include-asset-income').addEventListener('change', (e) => {
+      state.summaryIncludeAssetIncome = e.target.checked;
+      saveState();
+      renderSummaryView();
+    });
     document.getElementById('search-query').addEventListener('input', (e) => { ui.searchQuery = e.target.value; renderSummaryView(); });
     document.getElementById('search-type').addEventListener('change', (e) => { ui.searchType = e.target.value; renderSummaryView(); });
     document.getElementById('search-category').addEventListener('change', (e) => { ui.searchCategory = e.target.value; renderSummaryView(); });
@@ -7433,12 +8376,19 @@
         return;
       }
       if (!rule.excludedDates.includes(action.date)) rule.excludedDates.push(action.date);
+      const splitCurr = (occ && occ.currency) || rule.currency;
+      const splitFx = splitCurr === 'HKD'
+        ? null
+        : occ && Number(occ.fxRateToHKD) > 0
+        ? Number(occ.fxRateToHKD)
+        : resolveFxRateForDate(splitCurr, action.date, state.fxRateHistory, state.ratesToHKD);
       const newTx = {
         id: `tx_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         type: rule.type,
         date: action.date,
-        currency: (occ && occ.currency) || rule.currency,
+        currency: splitCurr,
         amountCents: cents,
+        ...(splitFx !== null ? { fxRateToHKD: splitFx } : {}),
         categoryId: rule.categoryId,
         personId: rule.personId || '',
         note: (occ && occ.note) || rule.note,
@@ -7579,6 +8529,17 @@
     });
 
     document.getElementById('btn-fx-save').addEventListener('click', saveFxRates);
+    document.getElementById('btn-fetch-fx-now').addEventListener('click', () => fetchLatestFxRates({ force: true, silent: false }));
+    document.getElementById('toggle-fx-auto-update').addEventListener('change', (e) => {
+      if (!state.fxAutoSettings) state.fxAutoSettings = { ...DEFAULT_FX_AUTO_SETTINGS };
+      state.fxAutoSettings.autoUpdateEnabled = e.target.checked;
+      saveState();
+      renderFxAutoStatus();
+      showToast(e.target.checked ? '已啟用每日自動更新匯率' : '已暫停每日自動更新匯率');
+      if (e.target.checked && state.fxAutoSettings.lastUpdatedDate !== formatLocalDate(new Date())) {
+        fetchLatestFxRates({ force: false, silent: false });
+      }
+    });
     document.getElementById('btn-fx-reset').addEventListener('click', () => {
       for (const code of CURRENCY_ORDER) {
         if (code === 'HKD') continue;
@@ -7600,6 +8561,16 @@
     document.getElementById('btn-cancel-asset-edit').addEventListener('click', closeAssetForm);
     document.getElementById('btn-export-assets-csv').addEventListener('click', handleExportAssetsCsv);
     document.getElementById('btn-batch-stock-prices').addEventListener('click', () => openBatchPricesModal());
+    document.getElementById('btn-refresh-crypto-prices').addEventListener('click', () => fetchLatestCryptoPrices({ force: true, silent: false }));
+    document.getElementById('toggle-crypto-auto-update').addEventListener('change', (e) => {
+      if (!state.cryptoAutoSettings) state.cryptoAutoSettings = { ...DEFAULT_CRYPTO_AUTO_SETTINGS };
+      state.cryptoAutoSettings.autoUpdateEnabled = e.target.checked;
+      saveState();
+      showToast(e.target.checked ? '已啟用每日自動更新加密貨幣價格' : '已暫停每日自動更新加密貨幣價格');
+      if (e.target.checked && state.cryptoAutoSettings.lastUpdatedDate !== formatLocalDate(new Date())) {
+        fetchLatestCryptoPrices({ force: false, silent: false });
+      }
+    });
     document.getElementById('toggle-assets-include-deposits').addEventListener('change', (e) => {
       if (!state.assetSettings) state.assetSettings = { ...DEFAULT_ASSET_SETTINGS };
       state.assetSettings.includeActiveDeposits = e.target.checked;
@@ -7795,6 +8766,7 @@
     renderFormState();
     renderCurrentView();
     initAutoBackup();
+    runDailyAutoSync();
   }
 
   init();

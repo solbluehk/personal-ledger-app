@@ -196,9 +196,9 @@
           <article class="panel home-stat-card">
             <div class="home-stat-head">
               <div class="home-stat-title-wrap">
-                <span class="dot dot-expense" aria-hidden="true"></span>
+                <span id="home-cashflow-dot" class="dot dot-income" aria-hidden="true"></span>
                 <span>本月現金流</span>
-                <span id="home-cashflow-month-tag" class="home-stat-tag">期內總支出</span>
+                <span id="home-cashflow-month-tag" class="home-stat-tag">期內淨結餘</span>
               </div>
               <div class="home-stat-actions">
                 <button type="button" id="btn-toggle-home-cashflow" class="home-eye-btn" aria-pressed="false">隱藏</button>
@@ -552,6 +552,10 @@
               </div>
             </div>
             <div class="scope-right">
+              <label class="toggle-inline">
+                <input type="checkbox" id="toggle-summary-include-asset-income" checked />
+                <span>計入資產收入（租金／質押／定存）</span>
+              </label>
               <label class="toggle-inline">
                 <input type="checkbox" id="toggle-hkd-ref" checked />
                 <span>顯示折算港幣參考總計</span>
@@ -911,6 +915,7 @@
               <div class="rec-stats-row tabular">
                 <span id="assets-stats-count" class="status-pill is-active">資產 0 項</span>
                 <span id="assets-stats-stock-date" class="status-pill is-ended">股票收市日：—</span>
+                <span id="assets-stats-crypto-date" class="status-pill is-ended">幣價更新：—</span>
               </div>
             </div>
             <div class="rec-header-right">
@@ -918,6 +923,11 @@
                 <input type="checkbox" id="toggle-assets-include-deposits" checked />
                 <span>計入進行中定期存款</span>
               </label>
+              <label class="toggle-inline">
+                <input type="checkbox" id="toggle-crypto-auto-update" checked />
+                <span>每日自動更新幣價</span>
+              </label>
+              <button type="button" id="btn-refresh-crypto-prices" class="btn-secondary compact-btn">更新加密貨幣價格</button>
               <button type="button" id="btn-batch-stock-prices" class="btn-secondary compact-btn">更新每日收市價</button>
               <button type="button" id="btn-export-assets-csv" class="btn-secondary compact-btn">匯出資產 CSV</button>
               <button type="button" id="btn-toggle-asset-form" class="btn-primary compact-btn">+ 新增資產</button>
@@ -1233,7 +1243,7 @@
     </main>
 
     <footer class="app-footer">
-      <p>所有帳目與固定收支設定均儲存在瀏覽器本機空間（localStorage），建議定期匯出 JSON 或 CSV 備份。參考匯率僅供換算參考，各貨幣總計以實際入帳金額計算。</p>
+      <p>所有帳目與固定收支設定均儲存在瀏覽器本機空間（localStorage），建議定期匯出 JSON 或 CSV 備份。每日自動更新匯率與加密貨幣價格使用免費公開行情介面（ExchangeRate-API／Currency API／CoinGecko），外幣帳目均鎖定記帳當日匯率計算。</p>
     </footer>
   </div>
 
@@ -1388,7 +1398,17 @@
         <button type="button" class="icon-btn subtle" data-close-modal="modal-fx" aria-label="關閉">✕</button>
       </div>
       <div class="modal-body">
-        <p class="modal-desc">所有報表均會優先顯示各貨幣的精確合計；當開啟「顯示折算港幣參考總計」時，將按以下匯率作參考估算。</p>
+        <p class="modal-desc">所有報表均會優先顯示各貨幣的精確合計；當開啟「顯示折算港幣參考總計」時，歷史外幣帳目會保留<strong>記帳當日匯率</strong>，而資產總值則按最新匯率每日折算。</p>
+        <div class="fx-auto-box">
+          <div class="fx-auto-head">
+            <label class="toggle-inline" style="margin:0;">
+              <input type="checkbox" id="toggle-fx-auto-update" checked />
+              <span>每日自動更新匯率（歷史外幣帳目鎖定記帳當日匯率）</span>
+            </label>
+            <button type="button" id="btn-fetch-fx-now" class="btn-secondary compact-btn">立即更新今日匯率</button>
+          </div>
+          <p id="fx-auto-status" class="fx-auto-meta tabular">尚未自動更新 · 匯率資料來源：ExchangeRate-API / Currency API</p>
+        </div>
         <label class="toggle-inline modal-toggle">
           <input type="checkbox" id="fx-show-hkd-checkbox" checked />
           <span>顯示折算港幣參考總計（≈ HK$）</span>
