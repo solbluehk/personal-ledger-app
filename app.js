@@ -312,6 +312,13 @@
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`;
   }
 
+  const MAX_NET_WORTH_HISTORY_DAYS = 3650;
+  const NET_WORTH_CHART_RANGES = [
+    { id: '1w', label: '一週', days: 7 },
+    { id: '1m', label: '一個月', days: 30 },
+    { id: 'all', label: '由開始使用起', days: null },
+  ];
+
   function normalizeNetWorthHistory(rawList) {
     if (!Array.isArray(rawList)) return [];
     const map = new Map();
@@ -330,7 +337,7 @@
     }
     return Array.from(map.values())
       .sort((a, b) => a.date.localeCompare(b.date))
-      .slice(-365);
+      .slice(-MAX_NET_WORTH_HISTORY_DAYS);
   }
 
   function upsertNetWorthSnapshot(history, dateStr, agg) {
@@ -347,7 +354,7 @@
       grossTotalHkdCents: Number.isSafeInteger(gross) && gross >= 0 ? gross : Math.max(0, net),
       liabilitiesHkdCents: Number.isSafeInteger(liab) && liab >= 0 ? liab : 0,
     });
-    return next.sort((a, b) => a.date.localeCompare(b.date)).slice(-365);
+    return next.sort((a, b) => a.date.localeCompare(b.date)).slice(-MAX_NET_WORTH_HISTORY_DAYS);
   }
 
   function calculateNetWorthDailyDelta(currentNetWorthHkdCents, history, todayDateStr, stockDailyChangeHkdCents = 0) {
@@ -393,6 +400,203 @@
       baselineNetWorthHkdCents: cur,
       source: 'baseline',
     };
+  }
+
+  function formatCompactHkd(cents, { masked = false } = {}) {
+    if (masked || uiMaskAmounts) return '••••';
+    const val = (Number(cents) || 0) / 100;
+    const sign = val < 0 ? '-' : '';
+    const abs = Math.abs(val);
+    if (abs >= 1000000) {
+      return `${sign}HK$${(abs / 1000000).toFixed(abs >= 10000000 ? 1 : 2)}M`;
+    }
+    if (abs >= 1000) {
+      return `${sign}HK$${(abs / 1000).toFixed(abs >= 100000 ? 0 : 1)}K`;
+    }
+    return `${sign}HK$${Math.round(abs)}`;
+  }
+
+  function buildNetWorthSeries(history, range = 'all', todayDateStr = formatLocalDate(new Date()), currentAgg = null, appStartDate = '') {
+    const safeToday = parseLocalDate(todayDateStr) ? todayDateStr : formatLocalDate(new Date());
+    const rangeMeta = NET_WORTH_CHART_RANGES.find((r) => r.id === range) || NET_WORTH_CHART_RANGES[2];
+    let merged = normalizeNetWorthHistory(history);
+    if (
+      currentAgg &&
+      typeof currentAgg === 'object' &&
+      (merged.length > 0 || currentAgg.grossTotalHkdCents > 0 || currentAgg.liabilitiesHkdCents > 0 || currentAgg.netWorthHkdCents !== 0)
+    ) {
+      merged = upsertNetWorthSnapshot(merged, safeToday, currentAgg);
+    }
+    merged = merged.filter((p) => p.date <= safeToday);
+    const resolvedAppStart = parseLocalDate(appStartDate)
+      ? appStartDate
+      : merged.length > 0
+      ? merged[0].date
+      : safeToday;
+
+    let points = [];
+    if (rangeMeta.id === 'all') {
+      points = merged.map((p) => ({ ...p, isAnchor: false, carriedFrom: '' }));
+    } else {
+      const cutoff = addDays(safeToday, -rangeMeta.days);
+      const inRange = merged
+        .filter((p) => p.date >= cutoff)
+        .map((p) => ({ ...p, isAnchor: false, carriedFrom: '' }));
+      let prior = null;
+      for (let i = merged.length - 1; i >= 0; i--) {
+        if (merged[i].date < cutoff) {
+          prior = merged[i];
+          break;
+        }
+      }
+      if (prior && (inRange.length === 0 || inRange[0].date > cutoff)) {
+        inRange.unshift({ ...prior, date: cutoff, isAnchor: true, carriedFrom: prior.date });
+      }
+      points = inRange;
+    }
+
+    if (points.length === 0) {
+      return {
+        range: rangeMeta.id,
+        rangeLabel: rangeMeta.label,
+        points: [],
+        startDate: '',
+        endDate: '',
+        startCents: 0,
+        endCents: 0,
+        changeCents: 0,
+        changePct: null,
+        direction: 'flat',
+        minCents: 0,
+        maxCents: 0,
+        minDate: '',
+        maxDate: '',
+        spanDays: 0,
+        snapshotCount: 0,
+        hasEnoughPoints: false,
+        appStartDate: resolvedAppStart,
+      };
+    }
+
+    const first = points[0];
+    const last = points[points.length - 1];
+    let minP = first;
+    let maxP = first;
+    for (const p of points) {
+      if (p.netWorthHkdCents < minP.netWorthHkdCents) minP = p;
+      if (p.netWorthHkdCents > maxP.netWorthHkdCents) maxP = p;
+    }
+    const changeCents = last.netWorthHkdCents - first.netWorthHkdCents;
+    const changePct = first.netWorthHkdCents > 0 ? (changeCents / first.netWorthHkdCents) * 100 : null;
+    const direction = changeCents > 0 ? 'up' : changeCents < 0 ? 'down' : 'flat';
+    const spanDays = Math.max(0, diffCalendarDays(last.date, first.date));
+    const snapshotCount = points.filter((p) => !p.isAnchor).length;
+
+    return {
+      range: rangeMeta.id,
+      rangeLabel: rangeMeta.label,
+      points,
+      startDate: first.date,
+      endDate: last.date,
+      startCents: first.netWorthHkdCents,
+      endCents: last.netWorthHkdCents,
+      changeCents,
+      changePct,
+      direction,
+      minCents: minP.netWorthHkdCents,
+      maxCents: maxP.netWorthHkdCents,
+      minDate: minP.date,
+      maxDate: maxP.date,
+      spanDays,
+      snapshotCount,
+      hasEnoughPoints: points.length >= 2,
+      appStartDate: resolvedAppStart,
+    };
+  }
+
+  function computeNetWorthChartGeometry(points, { width = 720, height = 228, padLeft = 74, padRight = 18, padTop = 18, padBottom = 30 } = {}) {
+    const plotW = Math.max(10, width - padLeft - padRight);
+    const plotH = Math.max(10, height - padTop - padBottom);
+    const bottomY = padTop + plotH;
+    if (!Array.isArray(points) || points.length === 0) {
+      return { width, height, padLeft, padRight, padTop, padBottom, plotW, plotH, yMin: 0, yMax: 0, yTicks: [], baselineY: bottomY, coords: [], linePath: '', areaPath: '', xTicks: [] };
+    }
+
+    let rawMin = points[0].netWorthHkdCents;
+    let rawMax = points[0].netWorthHkdCents;
+    for (const p of points) {
+      if (p.netWorthHkdCents < rawMin) rawMin = p.netWorthHkdCents;
+      if (p.netWorthHkdCents > rawMax) rawMax = p.netWorthHkdCents;
+    }
+    let yMin = rawMin;
+    let yMax = rawMax;
+    if (rawMin === rawMax) {
+      const pad = Math.max(Math.round(Math.abs(rawMax) * 0.02), 100000);
+      yMin = rawMin - pad;
+      yMax = rawMax + pad;
+    } else {
+      const pad = (rawMax - rawMin) * 0.12;
+      yMin = rawMin - pad;
+      yMax = rawMax + pad;
+    }
+    const ySpan = Math.max(1, yMax - yMin);
+    const toY = (val) => Number((padTop + ((yMax - val) / ySpan) * plotH).toFixed(2));
+
+    const totalDays = points.length >= 2 ? Math.max(1, diffCalendarDays(points[points.length - 1].date, points[0].date)) : 1;
+    const coords = points.map((p, idx) => {
+      const x = points.length === 1
+        ? Number((padLeft + plotW / 2).toFixed(2))
+        : Number((padLeft + (diffCalendarDays(p.date, points[0].date) / totalDays) * plotW).toFixed(2));
+      const y = toY(p.netWorthHkdCents);
+      return { x, y, point: p, index: idx };
+    });
+
+    const yTicks = [];
+    for (let i = 0; i < 4; i++) {
+      const ratio = i / 3;
+      const valueCents = Math.round(yMax - ratio * ySpan);
+      yTicks.push({ valueCents, y: Number((padTop + ratio * plotH).toFixed(2)) });
+    }
+
+    const baselineY = coords[0].y;
+    const linePath = coords.length >= 2
+      ? coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x} ${c.y}`).join(' ')
+      : '';
+    const areaPath = coords.length >= 2
+      ? `${linePath} L ${coords[coords.length - 1].x} ${bottomY} L ${coords[0].x} ${bottomY} Z`
+      : '';
+
+    const fmtX = (dateStr) => (totalDays > 180 ? `${dateStr.slice(2, 4)}/${dateStr.slice(5, 7)}/${dateStr.slice(8, 10)}` : `${dateStr.slice(5, 7)}/${dateStr.slice(8, 10)}`);
+    const xTicks = [];
+    if (coords.length === 1) {
+      xTicks.push({ x: coords[0].x, date: coords[0].point.date, label: fmtX(coords[0].point.date), anchor: 'middle' });
+    } else {
+      const tickCount = Math.min(5, coords.length);
+      const pickedIndices = [];
+      for (let i = 0; i < tickCount; i++) {
+        const idx = Math.round((i / (tickCount - 1)) * (coords.length - 1));
+        if (!pickedIndices.includes(idx)) pickedIndices.push(idx);
+      }
+      let lastX = -Infinity;
+      for (let i = 0; i < pickedIndices.length; i++) {
+        const c = coords[pickedIndices[i]];
+        const isFirst = i === 0;
+        const isLast = i === pickedIndices.length - 1;
+        if (!isFirst && !isLast && c.x - lastX < 70) continue;
+        if (isLast && xTicks.length > 0 && c.x - xTicks[xTicks.length - 1].x < 56 && xTicks.length > 1) {
+          xTicks.pop();
+        }
+        xTicks.push({
+          x: c.x,
+          date: c.point.date,
+          label: fmtX(c.point.date),
+          anchor: isFirst ? 'start' : isLast ? 'end' : 'middle',
+        });
+        lastX = c.x;
+      }
+    }
+
+    return { width, height, padLeft, padRight, padTop, padBottom, plotW, plotH, yMin, yMax, yTicks, baselineY, coords, linePath, areaPath, xTicks };
   }
 
   function normalizeFxRateHistory(rawHistory) {
@@ -2549,6 +2753,12 @@
     };
 
     const netWorthHistory = normalizeNetWorthHistory(rawObj.netWorthHistory);
+    const appStartDate =
+      typeof rawObj.appStartDate === 'string' && parseLocalDate(rawObj.appStartDate)
+        ? rawObj.appStartDate
+        : netWorthHistory.length > 0
+        ? netWorthHistory[0].date
+        : '';
     const rawPS = rawObj.privacySettings && typeof rawObj.privacySettings === 'object' ? rawObj.privacySettings : {};
     const privacySettings = {
       hideAllAmounts: Boolean(rawPS.hideAllAmounts),
@@ -2587,6 +2797,7 @@
         passiveIncomes: cleanedPassive,
         assets: cleanedAssets,
         netWorthHistory,
+        appStartDate,
         fxRateHistory,
         fxAutoSettings,
         cryptoAutoSettings,
@@ -2928,27 +3139,41 @@
     }));
 
     const demoAssetAgg = aggregateAssets(assets, passiveIncomes, DEFAULT_RATES_TO_HKD, DEFAULT_ASSET_SETTINGS);
-    const netWorthHistory = [
+    const prevDayNet = demoAssetAgg.netWorthHkdCents - demoAssetAgg.dailyMarketChangeHkdCents;
+    const demoLiab = demoAssetAgg.liabilitiesHkdCents;
+    const netWorthHistory = [];
+    for (let offset = -44; offset <= -2; offset++) {
+      const progress = (offset + 44) / 43;
+      const factor = -0.042 * (1 - progress) + 0.0085 * Math.sin(offset * 0.42) + 0.004 * Math.cos(offset * 0.85);
+      const net = Math.round(prevDayNet * (1 + factor));
+      netWorthHistory.push({
+        date: addDays(anchorDateStr, offset),
+        netWorthHkdCents: net,
+        grossTotalHkdCents: net + demoLiab,
+        liabilitiesHkdCents: demoLiab,
+      });
+    }
+    netWorthHistory.push(
       {
         date: prevDay,
-        netWorthHkdCents: demoAssetAgg.netWorthHkdCents - demoAssetAgg.dailyMarketChangeHkdCents,
+        netWorthHkdCents: prevDayNet,
         grossTotalHkdCents: demoAssetAgg.grossTotalHkdCents - demoAssetAgg.dailyMarketChangeHkdCents,
-        liabilitiesHkdCents: demoAssetAgg.liabilitiesHkdCents,
+        liabilitiesHkdCents: demoLiab,
       },
       {
         date: anchorDateStr,
         netWorthHkdCents: demoAssetAgg.netWorthHkdCents,
         grossTotalHkdCents: demoAssetAgg.grossTotalHkdCents,
-        liabilitiesHkdCents: demoAssetAgg.liabilitiesHkdCents,
-      },
-    ];
+        liabilitiesHkdCents: demoLiab,
+      }
+    );
 
     const fxRateHistory = {
       [prevDay]: { ...DEFAULT_RATES_TO_HKD },
       [anchorDateStr]: { ...DEFAULT_RATES_TO_HKD },
     };
 
-    return { transactions, recurringRules, passiveIncomes, assets, netWorthHistory, fxRateHistory };
+    return { transactions, recurringRules, passiveIncomes, assets, netWorthHistory, appStartDate: addDays(anchorDateStr, -44), fxRateHistory };
   }
 
   function buildDemoTransactions(anchorDateStr) {
@@ -3088,6 +3313,11 @@
       applyCryptoPriceUpdate,
       extractFawazCryptoPrices,
       extractCoinGeckoCryptoPrices,
+      MAX_NET_WORTH_HISTORY_DAYS,
+      NET_WORTH_CHART_RANGES,
+      formatCompactHkd,
+      buildNetWorthSeries,
+      computeNetWorthChartGeometry,
     };
   }
 
@@ -3108,6 +3338,7 @@
     passiveIncomes: [],
     assets: [],
     netWorthHistory: [],
+    appStartDate: todayStr,
     fxRateHistory: {},
     fxAutoSettings: { ...DEFAULT_FX_AUTO_SETTINGS },
     cryptoAutoSettings: { ...DEFAULT_CRYPTO_AUTO_SETTINGS },
@@ -3194,6 +3425,7 @@
     pendingCryptoAssetId: null,
     modalCryptoStaking: false,
     lastAssetsNetWorthCents: null,
+    assetChartRange: 'all',
   };
 
   let toastTimer = null;
@@ -3239,12 +3471,16 @@
   }
 
   function syncTodayNetWorthSnapshot() {
+    const curToday = formatLocalDate(new Date());
     const hasAssets = Array.isArray(state.assets) && state.assets.length > 0;
     const includeDeps = state.assetSettings ? state.assetSettings.includeActiveDeposits !== false : true;
     const hasActiveDeps = includeDeps && (state.passiveIncomes || []).some((d) => !d.settled && Number(d.principalCents) > 0);
     if (!hasAssets && !hasActiveDeps && (!state.netWorthHistory || state.netWorthHistory.length === 0)) return;
     const agg = aggregateAssets(state.assets || [], state.passiveIncomes || [], state.ratesToHKD, state.assetSettings);
-    state.netWorthHistory = upsertNetWorthSnapshot(state.netWorthHistory, todayStr, agg);
+    state.netWorthHistory = upsertNetWorthSnapshot(state.netWorthHistory, curToday, agg);
+    if (!state.appStartDate || !parseLocalDate(state.appStartDate)) {
+      state.appStartDate = (state.netWorthHistory && state.netWorthHistory[0] && state.netWorthHistory[0].date) || curToday;
+    }
   }
 
   function saveState() {
@@ -6493,6 +6729,272 @@
     return card;
   }
 
+  function renderNetWorthChart(agg) {
+    const metaEl = document.getElementById('assets-chart-period-meta');
+    const statsEl = document.getElementById('assets-chart-stats');
+    const containerEl = document.getElementById('assets-chart-container');
+    if (!metaEl || !statsEl || !containerEl) return;
+
+    const range = ui.assetChartRange || 'all';
+    document.querySelectorAll('[data-nw-range]').forEach((btn) => {
+      const isAct = btn.dataset.nwRange === range;
+      btn.classList.toggle('is-active', isAct);
+      btn.setAttribute('aria-pressed', String(isAct));
+    });
+
+    const curToday = formatLocalDate(new Date());
+    const series = buildNetWorthSeries(state.netWorthHistory, range, curToday, agg, state.appStartDate);
+    statsEl.textContent = '';
+    containerEl.textContent = '';
+
+    if (series.points.length === 0) {
+      metaEl.textContent = '暫無歷史快照';
+      containerEl.appendChild(createEl('div', 'nw-chart-empty', '新增資產後，系統會每日自動記錄淨資產快照並繪製走勢圖。'));
+      return;
+    }
+
+    const prefix = series.range === 'all' ? `開始使用：${series.appStartDate} · ` : '';
+    metaEl.textContent = `${prefix}自 ${series.startDate} 至 ${series.endDate}（共 ${series.snapshotCount} 日快照）`;
+
+    const addStatChip = (label, valueText, subText, cls = '') => {
+      const chip = createEl('div', `nw-stat-chip${cls ? ` ${cls}` : ''}`);
+      chip.appendChild(createEl('span', 'nw-stat-label', label));
+      chip.appendChild(createEl('span', 'nw-stat-val', valueText));
+      if (subText) chip.appendChild(createEl('span', 'nw-stat-sub', subText));
+      statsEl.appendChild(chip);
+    };
+
+    const arrow = series.direction === 'up' ? '▲ ' : series.direction === 'down' ? '▼ ' : '• ';
+    const pctStr = series.changePct !== null ? `${series.changePct >= 0 ? '+' : ''}${series.changePct.toFixed(2)}%` : '—';
+    const deltaChipCls = series.direction === 'up' ? 'is-up' : series.direction === 'down' ? 'is-down' : '';
+    addStatChip(
+      `期內升跌（${series.rangeLabel}）`,
+      `${arrow}${formatMoney(series.changeCents, 'HKD', { signed: true })}`,
+      series.hasEnoughPoints ? `幅度 ${pctStr}` : '首日基準記錄',
+      deltaChipCls
+    );
+    addStatChip('期初淨值', formatMoney(series.startCents, 'HKD'), series.startDate);
+    addStatChip('最新淨值', formatMoney(series.endCents, 'HKD'), series.endDate);
+    addStatChip('期內最高', formatMoney(series.maxCents, 'HKD'), series.maxDate);
+    addStatChip('期內最低', formatMoney(series.minCents, 'HKD'), series.minDate);
+
+    const geo = computeNetWorthChartGeometry(series.points);
+    const strokeVar = series.direction === 'up' ? 'var(--income)' : series.direction === 'down' ? 'var(--expense)' : 'var(--primary)';
+    const svgNs = 'http://www.w3.org/2000/svg';
+    const svgEl = (tag, attrs = {}) => {
+      const el = document.createElementNS(svgNs, tag);
+      for (const [k, v] of Object.entries(attrs)) {
+        el.setAttribute(k, String(v));
+      }
+      return el;
+    };
+
+    const wrap = createEl('div', 'nw-chart-wrap');
+    const svg = svgEl('svg', {
+      class: 'nw-chart-svg',
+      viewBox: `0 0 ${geo.width} ${geo.height}`,
+      role: 'img',
+      'aria-label': '資產淨值走勢圖',
+    });
+
+    const defs = svgEl('defs');
+    const gradId = 'nw-area-grad';
+    const grad = svgEl('linearGradient', { id: gradId, x1: '0', y1: '0', x2: '0', y2: '1' });
+    grad.appendChild(svgEl('stop', { offset: '0%', 'stop-color': strokeVar, 'stop-opacity': '0.24' }));
+    grad.appendChild(svgEl('stop', { offset: '100%', 'stop-color': strokeVar, 'stop-opacity': '0.02' }));
+    defs.appendChild(grad);
+    svg.appendChild(defs);
+
+    const rightX = geo.width - geo.padRight;
+    for (const t of geo.yTicks) {
+      svg.appendChild(svgEl('line', {
+        x1: geo.padLeft,
+        y1: t.y,
+        x2: rightX,
+        y2: t.y,
+        stroke: 'var(--border)',
+        'stroke-width': '1',
+        'stroke-dasharray': '3 3',
+      }));
+      const lbl = svgEl('text', {
+        x: geo.padLeft - 8,
+        y: t.y + 4,
+        'text-anchor': 'end',
+        fill: 'var(--ink-muted)',
+        'font-size': '10.5',
+      });
+      lbl.textContent = formatCompactHkd(t.valueCents);
+      svg.appendChild(lbl);
+    }
+
+    svg.appendChild(svgEl('line', {
+      x1: geo.padLeft,
+      y1: geo.baselineY,
+      x2: rightX,
+      y2: geo.baselineY,
+      stroke: 'var(--ink-muted)',
+      'stroke-opacity': '0.45',
+      'stroke-width': '1',
+      'stroke-dasharray': '4 4',
+    }));
+
+    if (geo.coords.length >= 2) {
+      svg.appendChild(svgEl('path', { d: geo.areaPath, fill: `url(#${gradId})` }));
+      svg.appendChild(svgEl('path', {
+        d: geo.linePath,
+        fill: 'none',
+        stroke: strokeVar,
+        'stroke-width': '2.5',
+        'stroke-linejoin': 'round',
+        'stroke-linecap': 'round',
+      }));
+    }
+
+    if (geo.coords.length <= 18) {
+      for (const c of geo.coords) {
+        svg.appendChild(svgEl('circle', {
+          cx: c.x,
+          cy: c.y,
+          r: c.index === geo.coords.length - 1 ? 4.5 : 3,
+          fill: c.index === geo.coords.length - 1 ? strokeVar : 'var(--surface)',
+          stroke: strokeVar,
+          'stroke-width': '2',
+        }));
+      }
+    } else {
+      const lastC = geo.coords[geo.coords.length - 1];
+      svg.appendChild(svgEl('circle', {
+        cx: lastC.x,
+        cy: lastC.y,
+        r: 4.5,
+        fill: strokeVar,
+        stroke: 'var(--surface)',
+        'stroke-width': '2',
+      }));
+    }
+
+    for (const xt of geo.xTicks) {
+      const tEl = svgEl('text', {
+        x: xt.x,
+        y: geo.height - 8,
+        'text-anchor': xt.anchor,
+        fill: 'var(--ink-muted)',
+        'font-size': '10.5',
+      });
+      tEl.textContent = xt.label;
+      svg.appendChild(tEl);
+    }
+
+    const hoverLine = svgEl('line', {
+      x1: geo.padLeft,
+      y1: geo.padTop,
+      x2: geo.padLeft,
+      y2: geo.padTop + geo.plotH,
+      stroke: 'var(--ink-muted)',
+      'stroke-opacity': '0.6',
+      'stroke-width': '1',
+      'stroke-dasharray': '3 3',
+      visibility: 'hidden',
+    });
+    const hoverHalo = svgEl('circle', { cx: 0, cy: 0, r: 8, fill: strokeVar, 'fill-opacity': '0.2', visibility: 'hidden' });
+    const hoverDot = svgEl('circle', { cx: 0, cy: 0, r: 4.5, fill: strokeVar, stroke: 'var(--surface)', 'stroke-width': '2', visibility: 'hidden' });
+    svg.appendChild(hoverLine);
+    svg.appendChild(hoverHalo);
+    svg.appendChild(hoverDot);
+
+    const tooltip = createEl('div', 'nw-chart-tooltip tabular');
+    tooltip.hidden = true;
+
+    const showTooltipForCoord = (c) => {
+      hoverLine.setAttribute('x1', String(c.x));
+      hoverLine.setAttribute('x2', String(c.x));
+      hoverLine.setAttribute('visibility', 'visible');
+      hoverHalo.setAttribute('cx', String(c.x));
+      hoverHalo.setAttribute('cy', String(c.y));
+      hoverHalo.setAttribute('visibility', 'visible');
+      hoverDot.setAttribute('cx', String(c.x));
+      hoverDot.setAttribute('cy', String(c.y));
+      hoverDot.setAttribute('visibility', 'visible');
+
+      const p = c.point;
+      tooltip.textContent = '';
+      tooltip.appendChild(createEl('div', 'nw-tooltip-date', `${p.date}${p.isAnchor ? '（期初結轉）' : ''}`));
+      const addRow = (k, v, cls = '') => {
+        const row = createEl('div', 'nw-tooltip-row');
+        row.appendChild(createEl('span', '', k));
+        row.appendChild(createEl('strong', cls, v));
+        tooltip.appendChild(row);
+      };
+      addRow('淨資產', formatMoney(p.netWorthHkdCents, 'HKD'));
+      if (series.points.length >= 2) {
+        const diffStart = p.netWorthHkdCents - series.startCents;
+        const pctStart = series.startCents > 0 ? `${diffStart >= 0 ? '+' : ''}${((diffStart / series.startCents) * 100).toFixed(2)}%` : '—';
+        addRow('較期初', `${formatMoney(diffStart, 'HKD', { signed: true })} (${pctStart})`, getPnlClass(diffStart));
+      }
+      if (c.index > 0) {
+        const prevP = series.points[c.index - 1];
+        const diffDay = p.netWorthHkdCents - prevP.netWorthHkdCents;
+        addRow('較前點', formatMoney(diffDay, 'HKD', { signed: true }), getPnlClass(diffDay));
+      }
+      addRow('總資產', formatMoney(p.grossTotalHkdCents, 'HKD'));
+      if (p.liabilitiesHkdCents > 0) {
+        addRow('按揭負債', formatMoney(p.liabilitiesHkdCents, 'HKD'));
+      }
+      tooltip.hidden = false;
+
+      const wrapW = wrap.clientWidth || geo.width;
+      const tipW = tooltip.offsetWidth || 190;
+      const pxX = (c.x / geo.width) * wrapW;
+      let leftPx = pxX + 12;
+      if (leftPx + tipW > wrapW - 8) leftPx = Math.max(8, pxX - tipW - 12);
+      tooltip.style.left = `${leftPx}px`;
+    };
+
+    const hideTooltip = () => {
+      hoverLine.setAttribute('visibility', 'hidden');
+      hoverHalo.setAttribute('visibility', 'hidden');
+      hoverDot.setAttribute('visibility', 'hidden');
+      tooltip.hidden = true;
+    };
+
+    const hitRect = svgEl('rect', {
+      x: geo.padLeft,
+      y: geo.padTop,
+      width: geo.plotW,
+      height: geo.plotH,
+      fill: 'transparent',
+      style: 'cursor: crosshair;',
+    });
+    const handlePointer = (ev) => {
+      const rect = svg.getBoundingClientRect();
+      if (!rect || rect.width <= 0) return;
+      const svgX = ((ev.clientX - rect.left) / rect.width) * geo.width;
+      let nearest = geo.coords[0];
+      let bestDist = Math.abs(nearest.x - svgX);
+      for (let i = 1; i < geo.coords.length; i++) {
+        const d = Math.abs(geo.coords[i].x - svgX);
+        if (d < bestDist) {
+          bestDist = d;
+          nearest = geo.coords[i];
+        }
+      }
+      showTooltipForCoord(nearest);
+    };
+    hitRect.addEventListener('pointermove', handlePointer);
+    hitRect.addEventListener('pointerdown', handlePointer);
+    hitRect.addEventListener('pointerleave', hideTooltip);
+    svg.appendChild(hitRect);
+
+    wrap.appendChild(svg);
+    wrap.appendChild(tooltip);
+    containerEl.appendChild(wrap);
+
+    const captionTxt = series.hasEnoughPoints
+      ? '滑鼠懸停或點擊曲線可查看每日淨資產明細；系統會於每次資產、收市價、匯率或幣價變動時自動更新當日快照。'
+      : '已記錄首日淨資產基準，日後每日開啟或更新資產時將自動繪製走勢曲線。';
+    containerEl.appendChild(createEl('p', 'nw-chart-caption', captionTxt));
+  }
+
   function renderAssetsView() {
     const includeDeps = state.assetSettings ? state.assetSettings.includeActiveDeposits !== false : true;
     const chk = document.getElementById('toggle-assets-include-deposits');
@@ -6551,6 +7053,9 @@
     kpiPnl.appendChild(pnlRow);
     const cryptoDayPart = agg.cryptoDailyChangeHkdCents !== 0 ? `｜幣價單日 ${formatMoney(agg.cryptoDailyChangeHkdCents, 'HKD', { signed: true })}` : '';
     kpiPnl.appendChild(createEl('div', 'kpi-hkd-ref tabular', `股票單日 ${formatMoney(agg.stockDailyChangeHkdCents, 'HKD', { signed: true })}${cryptoDayPart}｜股票累計 ${formatMoney(agg.stockPnlHkdCents, 'HKD', { signed: true })}`));
+
+    // Interactive Net Worth Trend Chart
+    renderNetWorthChart(agg);
 
     // Allocation breakdown
     const allocList = document.getElementById('assets-allocation-list');
@@ -7393,6 +7898,9 @@
       state.assets = [...(state.assets || []), ...(demo.assets || [])];
       if (!Array.isArray(state.netWorthHistory) || state.netWorthHistory.length === 0) {
         state.netWorthHistory = demo.netWorthHistory || [];
+        if (demo.appStartDate && (!state.appStartDate || demo.appStartDate < state.appStartDate)) {
+          state.appStartDate = demo.appStartDate;
+        }
       }
       state.fxRateHistory = normalizeFxRateHistory({ ...(demo.fxRateHistory || {}), ...(state.fxRateHistory || {}) });
     } else {
@@ -7401,6 +7909,7 @@
       state.passiveIncomes = demo.passiveIncomes || [];
       state.assets = demo.assets || [];
       state.netWorthHistory = demo.netWorthHistory || [];
+      state.appStartDate = demo.appStartDate || ui.selectedDate;
       state.fxRateHistory = normalizeFxRateHistory(demo.fxRateHistory || {});
     }
     saveState();
@@ -8577,6 +9086,12 @@
       saveState();
       renderAssetsView();
     });
+    document.querySelectorAll('[data-nw-range]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        ui.assetChartRange = btn.dataset.nwRange;
+        renderAssetsView();
+      });
+    });
     document.querySelectorAll('[data-asset-filter]').forEach((btn) => {
       btn.addEventListener('click', () => {
         ui.assetFilter = btn.dataset.assetFilter;
@@ -8742,6 +9257,7 @@
       state.passiveIncomes = [];
       state.assets = [];
       state.netWorthHistory = [];
+      state.appStartDate = formatLocalDate(new Date());
       saveState();
       document.getElementById('clear-all-confirm').hidden = true;
       document.getElementById('btn-clear-all-step1').hidden = false;

@@ -950,6 +950,23 @@
             </article>
           </div>
 
+          <!-- Net Worth Trend Chart -->
+          <section id="assets-networth-chart-panel" class="panel breakdown-panel nw-chart-panel" aria-label="資產淨值走勢圖">
+            <div class="nw-chart-head">
+              <div class="nw-chart-head-left">
+                <h3 class="panel-title">資產淨值走勢圖</h3>
+                <span id="assets-chart-period-meta" class="subtle-note tabular"></span>
+              </div>
+              <div class="filter-pills nw-range-pills" role="tablist" aria-label="走勢圖時間範圍">
+                <button type="button" class="filter-pill" data-nw-range="1w" aria-pressed="false">一週</button>
+                <button type="button" class="filter-pill" data-nw-range="1m" aria-pressed="false">一個月</button>
+                <button type="button" class="filter-pill is-active" data-nw-range="all" aria-pressed="true">由開始使用起</button>
+              </div>
+            </div>
+            <div id="assets-chart-stats" class="nw-chart-stats tabular"></div>
+            <div id="assets-chart-container" class="nw-chart-container"></div>
+          </section>
+
           <!-- Asset Allocation Breakdown -->
           <section class="panel breakdown-panel" aria-label="資產配置分佈">
             <div class="panel-header-row">
