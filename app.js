@@ -80,6 +80,41 @@
     depositLeadDays: 14,
   };
 
+  const ASSET_TYPES = [
+    { id: 'liquid', name: '流動資金' },
+    { id: 'stock', name: '股票' },
+    { id: 'property', name: '房產' },
+    { id: 'other', name: '其他資產' },
+  ];
+
+  const STOCK_MARKETS = [
+    { id: 'HK', name: '港股 (HK)', defaultCurrency: 'HKD' },
+    { id: 'US', name: '美股 (US)', defaultCurrency: 'USD' },
+    { id: 'CN', name: 'A股 (CN)', defaultCurrency: 'CNY' },
+    { id: 'OTHER', name: '其他市場', defaultCurrency: 'HKD' },
+  ];
+
+  const LIQUID_ACCOUNT_TYPES = [
+    { id: 'savings', name: '銀行儲蓄／活期' },
+    { id: 'checking', name: '支票／往來戶口' },
+    { id: 'broker_cash', name: '證券戶口現金' },
+    { id: 'wallet', name: '電子錢包／八達通' },
+    { id: 'cash', name: '實體現金' },
+  ];
+
+  const OTHER_ASSET_CATEGORIES = [
+    { id: 'vehicle', name: '車輛' },
+    { id: 'luxury', name: '手錶／珠寶／貴重品' },
+    { id: 'gold', name: '黃金／貴金屬' },
+    { id: 'mpf', name: '強積金／退休金' },
+    { id: 'insurance', name: '保單現金價值' },
+    { id: 'other', name: '其他' },
+  ];
+
+  const DEFAULT_ASSET_SETTINGS = {
+    includeActiveDeposits: true,
+  };
+
   // =========================================================
   // Pure Date, Money & Recurrence Helpers (Node-testable)
   // =========================================================
@@ -955,6 +990,496 @@
     };
   }
 
+  function parsePositiveDecimal(raw, maxDecimals = 4) {
+    if (raw === null || raw === undefined) return null;
+    const cleaned = String(raw).trim().replace(/,/g, '');
+    const re = new RegExp(`^\\d+(\\.\\d{1,${maxDecimals}})?$`);
+    if (!re.test(cleaned)) return null;
+    const val = Number(cleaned);
+    return Number.isFinite(val) && val > 0 ? val : null;
+  }
+
+  function parseNonNegativeDecimal(raw, maxDecimals = 4) {
+    if (raw === null || raw === undefined) return null;
+    const cleaned = String(raw).trim().replace(/,/g, '');
+    const re = new RegExp(`^\\d+(\\.\\d{1,${maxDecimals}})?$`);
+    if (!re.test(cleaned)) return null;
+    const val = Number(cleaned);
+    return Number.isFinite(val) && val >= 0 ? val : null;
+  }
+
+  function getAssetTypeName(typeId) {
+    const found = ASSET_TYPES.find((t) => t.id === typeId);
+    return found ? found.name : '資產';
+  }
+
+  function getLiquidAccountTypeName(id) {
+    const found = LIQUID_ACCOUNT_TYPES.find((t) => t.id === id);
+    return found ? found.name : '其他帳戶';
+  }
+
+  function getOtherAssetCategoryName(id) {
+    const found = OTHER_ASSET_CATEGORIES.find((t) => t.id === id);
+    return found ? found.name : '其他';
+  }
+
+  function getStockMarketName(id) {
+    const found = STOCK_MARKETS.find((t) => t.id === id);
+    return found ? found.name : '其他市場';
+  }
+
+  function normalizePriceHistory(rawHistory) {
+    if (!Array.isArray(rawHistory)) return [];
+    const map = new Map();
+    for (const entry of rawHistory) {
+      if (!entry || !parseLocalDate(entry.date)) continue;
+      const p = Number(entry.price);
+      if (!Number.isFinite(p) || p < 0) continue;
+      map.set(entry.date, Math.round(p * 10000) / 10000);
+    }
+    return Array.from(map.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .slice(-60)
+      .map(([date, price]) => ({ date, price }));
+  }
+
+  function calculateAssetMetrics(asset) {
+    if (!asset || typeof asset !== 'object') {
+      return { grossValueCents: 0, liabilityCents: 0, netValueCents: 0, costCents: 0, pnlCents: null, pnlPct: null, hasCostBasis: false };
+    }
+    if (asset.assetType === 'liquid') {
+      const val = Number.isSafeInteger(asset.currentValueCents) && asset.currentValueCents >= 0 ? asset.currentValueCents : 0;
+      return { grossValueCents: val, liabilityCents: 0, netValueCents: val, costCents: val, pnlCents: 0, pnlPct: null, hasCostBasis: false };
+    }
+    if (asset.assetType === 'stock') {
+      const shares = Number(asset.shares) || 0;
+      const buyPrice = Number(asset.buyPrice) || 0;
+      const closePrice = Number(asset.closePrice) || 0;
+      const feesCents = Number.isSafeInteger(asset.feesCents) && asset.feesCents >= 0 ? asset.feesCents : 0;
+      const costCents = Math.round(shares * buyPrice * 100) + feesCents;
+      const grossValueCents = Math.round(shares * closePrice * 100);
+      const pnlCents = grossValueCents - costCents;
+      const pnlPct = costCents > 0 ? (pnlCents / costCents) * 100 : null;
+      const history = normalizePriceHistory(asset.priceHistory);
+      let prevClosePrice = null;
+      let prevCloseDate = null;
+      let dailyChangePerShare = null;
+      let dailyChangeCents = null;
+      let dailyChangePct = null;
+      if (history.length >= 2) {
+        const prev = history[history.length - 2];
+        prevClosePrice = prev.price;
+        prevCloseDate = prev.date;
+        dailyChangePerShare = Math.round((closePrice - prev.price) * 10000) / 10000;
+        dailyChangeCents = Math.round((closePrice - prev.price) * shares * 100);
+        dailyChangePct = prev.price > 0 ? ((closePrice - prev.price) / prev.price) * 100 : null;
+      }
+      return {
+        grossValueCents,
+        liabilityCents: 0,
+        netValueCents: grossValueCents,
+        costCents,
+        pnlCents,
+        pnlPct,
+        hasCostBasis: true,
+        prevClosePrice,
+        prevCloseDate,
+        dailyChangePerShare,
+        dailyChangeCents,
+        dailyChangePct,
+      };
+    }
+    if (asset.assetType === 'property') {
+      const costCents = Number.isSafeInteger(asset.costCents) && asset.costCents > 0 ? asset.costCents : 0;
+      const grossValueCents = Number.isSafeInteger(asset.currentValueCents) && asset.currentValueCents >= 0 ? asset.currentValueCents : 0;
+      const liabilityCents = Number.isSafeInteger(asset.mortgageCents) && asset.mortgageCents >= 0 ? asset.mortgageCents : 0;
+      const netValueCents = grossValueCents - liabilityCents;
+      const pnlCents = grossValueCents - costCents;
+      const pnlPct = costCents > 0 ? (pnlCents / costCents) * 100 : null;
+      return { grossValueCents, liabilityCents, netValueCents, costCents, pnlCents, pnlPct, hasCostBasis: true };
+    }
+    // other
+    const grossValueCents = Number.isSafeInteger(asset.currentValueCents) && asset.currentValueCents >= 0 ? asset.currentValueCents : 0;
+    const hasCostBasis = Number.isSafeInteger(asset.costCents) && asset.costCents > 0;
+    const costCents = hasCostBasis ? asset.costCents : null;
+    const pnlCents = hasCostBasis ? grossValueCents - costCents : null;
+    const pnlPct = hasCostBasis ? (pnlCents / costCents) * 100 : null;
+    return { grossValueCents, liabilityCents: 0, netValueCents: grossValueCents, costCents, pnlCents, pnlPct, hasCostBasis };
+  }
+
+  function applyStockClosePriceUpdate(asset, newPrice, priceDateStr) {
+    const rounded = Math.round(Number(newPrice) * 10000) / 10000;
+    const existing = normalizePriceHistory(asset.priceHistory);
+    const map = new Map(existing.map((h) => [h.date, h.price]));
+    if (asset.closePriceDate && parseLocalDate(asset.closePriceDate) && !map.has(asset.closePriceDate)) {
+      map.set(asset.closePriceDate, Math.round(Number(asset.closePrice) * 10000) / 10000);
+    }
+    map.set(priceDateStr, rounded);
+    const nextHistory = Array.from(map.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .slice(-60)
+      .map(([date, price]) => ({ date, price }));
+    const latest = nextHistory[nextHistory.length - 1];
+    return {
+      ...asset,
+      closePrice: latest ? latest.price : rounded,
+      closePriceDate: latest ? latest.date : priceDateStr,
+      priceHistory: nextHistory,
+      updatedAt: Date.now(),
+    };
+  }
+
+  function parseBulkStockQuotesText(rawText) {
+    const out = {};
+    if (typeof rawText !== 'string') return out;
+    for (const line of rawText.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      const m = trimmed.match(/^([A-Za-z0-9._-]+)[\s,:]+(?:HK\$|US\$|\$|¥|JP¥|NT\$|£|€)?\s*([\d,]+(?:\.\d{1,4})?)$/);
+      if (!m) continue;
+      const price = parseNonNegativeDecimal(m[2], 4);
+      if (price === null) continue;
+      out[m[1].toUpperCase()] = price;
+    }
+    return out;
+  }
+
+  function aggregateAssets(assets, passiveIncomes = [], ratesToHKD = DEFAULT_RATES_TO_HKD, opts = DEFAULT_ASSET_SETTINGS) {
+    const includeActiveDeposits = opts ? opts.includeActiveDeposits !== false : true;
+    let grossTotalHkdCents = 0;
+    let liabilitiesHkdCents = 0;
+    let liquidInBankHkdCents = 0;
+    let liquidNonBankHkdCents = 0;
+    let activeDepositsHkdCents = 0;
+    let activeDepositsCount = 0;
+    let stockValueHkdCents = 0;
+    let stockCostHkdCents = 0;
+    let stockPnlHkdCents = 0;
+    let stockDailyChangeHkdCents = 0;
+    let propertyValueHkdCents = 0;
+    let propertyCostHkdCents = 0;
+    let propertyMortgageHkdCents = 0;
+    let propertyNetHkdCents = 0;
+    let propertyPnlHkdCents = 0;
+    let otherTotalHkdCents = 0;
+    let otherPnlHkdCents = 0;
+    let totalPnlHkdCents = 0;
+    let latestStockCloseDate = '';
+    const grossByCurrencyMap = {};
+
+    for (const asset of assets || []) {
+      const m = calculateAssetMetrics(asset);
+      const grossHkd = toHkdCents(m.grossValueCents, asset.currency, ratesToHKD);
+      const liabHkd = toHkdCents(m.liabilityCents, asset.currency, ratesToHKD);
+      grossTotalHkdCents += grossHkd;
+      liabilitiesHkdCents += liabHkd;
+      grossByCurrencyMap[asset.currency] = (grossByCurrencyMap[asset.currency] || 0) + m.grossValueCents;
+
+      if (asset.assetType === 'liquid') {
+        if (asset.inBank) liquidInBankHkdCents += grossHkd;
+        else liquidNonBankHkdCents += grossHkd;
+      } else if (asset.assetType === 'stock') {
+        stockValueHkdCents += grossHkd;
+        stockCostHkdCents += toHkdCents(m.costCents, asset.currency, ratesToHKD);
+        const sPnl = toHkdCents(m.pnlCents, asset.currency, ratesToHKD);
+        stockPnlHkdCents += sPnl;
+        totalPnlHkdCents += sPnl;
+        if (m.dailyChangeCents !== null) {
+          stockDailyChangeHkdCents += toHkdCents(m.dailyChangeCents, asset.currency, ratesToHKD);
+        }
+        if (asset.closePriceDate && asset.closePriceDate > latestStockCloseDate) {
+          latestStockCloseDate = asset.closePriceDate;
+        }
+      } else if (asset.assetType === 'property') {
+        propertyValueHkdCents += grossHkd;
+        propertyCostHkdCents += toHkdCents(m.costCents, asset.currency, ratesToHKD);
+        propertyMortgageHkdCents += liabHkd;
+        propertyNetHkdCents += grossHkd - liabHkd;
+        const pPnl = toHkdCents(m.pnlCents, asset.currency, ratesToHKD);
+        propertyPnlHkdCents += pPnl;
+        totalPnlHkdCents += pPnl;
+      } else {
+        otherTotalHkdCents += grossHkd;
+        if (m.hasCostBasis && m.pnlCents !== null) {
+          const oPnl = toHkdCents(m.pnlCents, asset.currency, ratesToHKD);
+          otherPnlHkdCents += oPnl;
+          totalPnlHkdCents += oPnl;
+        }
+      }
+    }
+
+    if (includeActiveDeposits) {
+      for (const dep of passiveIncomes || []) {
+        if (!dep || dep.settled) continue;
+        const pCents = Number(dep.principalCents);
+        if (!Number.isSafeInteger(pCents) || pCents <= 0) continue;
+        activeDepositsCount += 1;
+        activeDepositsHkdCents += toHkdCents(pCents, dep.currency, ratesToHKD);
+        grossTotalHkdCents += toHkdCents(pCents, dep.currency, ratesToHKD);
+        grossByCurrencyMap[dep.currency] = (grossByCurrencyMap[dep.currency] || 0) + pCents;
+      }
+    }
+
+    const orderSort = (a, b) => {
+      const ia = CURRENCY_ORDER.indexOf(a);
+      const ib = CURRENCY_ORDER.indexOf(b);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    };
+    const grossByCurrency = Object.keys(grossByCurrencyMap)
+      .filter((c) => grossByCurrencyMap[c] !== 0)
+      .sort(orderSort)
+      .map((currency) => ({ currency, cents: grossByCurrencyMap[currency] }));
+
+    const rawBuckets = [
+      { key: 'liquid_bank', label: '銀行流動資金', cents: liquidInBankHkdCents, barClass: 'asset-liquid' },
+      { key: 'liquid_nonbank', label: '非銀行現金／錢包', cents: liquidNonBankHkdCents, barClass: 'asset-liquid' },
+      { key: 'time_deposit', label: '定期存款（自動同步）', cents: activeDepositsHkdCents, barClass: 'asset-deposit' },
+      { key: 'stock', label: '股票投資', cents: stockValueHkdCents, barClass: 'asset-stock' },
+      { key: 'property', label: '房產總值', cents: propertyValueHkdCents, barClass: 'asset-property' },
+      { key: 'other', label: '其他資產', cents: otherTotalHkdCents, barClass: 'asset-other' },
+    ];
+    const allocation = rawBuckets
+      .filter((b) => b.cents > 0)
+      .sort((a, b) => b.cents - a.cents)
+      .map((b) => ({
+        ...b,
+        pct: grossTotalHkdCents > 0 ? Math.round((b.cents / grossTotalHkdCents) * 1000) / 10 : 0,
+      }));
+
+    return {
+      grossTotalHkdCents,
+      liabilitiesHkdCents,
+      netWorthHkdCents: grossTotalHkdCents - liabilitiesHkdCents,
+      totalPnlHkdCents,
+      liquidTotalHkdCents: liquidInBankHkdCents + liquidNonBankHkdCents,
+      liquidInBankHkdCents,
+      liquidNonBankHkdCents,
+      activeDepositsHkdCents,
+      activeDepositsCount,
+      stockValueHkdCents,
+      stockCostHkdCents,
+      stockPnlHkdCents,
+      stockDailyChangeHkdCents,
+      propertyValueHkdCents,
+      propertyCostHkdCents,
+      propertyMortgageHkdCents,
+      propertyNetHkdCents,
+      propertyPnlHkdCents,
+      otherTotalHkdCents,
+      otherPnlHkdCents,
+      latestStockCloseDate,
+      grossByCurrency,
+      allocation,
+    };
+  }
+
+  function validateAssetObj(item, index) {
+    if (!item || typeof item !== 'object') return { valid: false, error: `第 ${index + 1} 項資產格式無效。` };
+    if (!ASSET_TYPES.some((t) => t.id === item.assetType)) return { valid: false, error: `第 ${index + 1} 項資產類別無效。` };
+    const name = typeof item.name === 'string' ? item.name.trim().slice(0, 50) : '';
+    if (!name) return { valid: false, error: `第 ${index + 1} 項資產缺少名稱。` };
+    if (!CURRENCIES[item.currency]) return { valid: false, error: `第 ${index + 1} 項資產貨幣 (${item.currency}) 不支援。` };
+
+    const base = {
+      id: typeof item.id === 'string' && item.id ? item.id : `asset_${Date.now()}_${index}`,
+      assetType: item.assetType,
+      name,
+      currency: item.currency,
+      personId: typeof item.personId === 'string' ? item.personId : '',
+      note: typeof item.note === 'string' ? item.note.slice(0, 120) : '',
+      createdAt: Number.isFinite(Number(item.createdAt)) ? Number(item.createdAt) : Date.now(),
+      updatedAt: Number.isFinite(Number(item.updatedAt)) ? Number(item.updatedAt) : Date.now(),
+    };
+
+    if (item.assetType === 'liquid') {
+      const cv = Number(item.currentValueCents);
+      if (!Number.isSafeInteger(cv) || cv < 0) return { valid: false, error: `第 ${index + 1} 項流動資金結餘無效。` };
+      const validAcc = LIQUID_ACCOUNT_TYPES.map((a) => a.id);
+      return {
+        valid: true,
+        item: {
+          ...base,
+          inBank: Boolean(item.inBank),
+          bankName: typeof item.bankName === 'string' ? item.bankName.trim().slice(0, 40) : '',
+          accountType: validAcc.includes(item.accountType) ? item.accountType : (item.inBank ? 'savings' : 'cash'),
+          currentValueCents: cv,
+        },
+      };
+    }
+
+    if (item.assetType === 'stock') {
+      const symbol = typeof item.symbol === 'string' ? item.symbol.trim().toUpperCase().slice(0, 20) : '';
+      if (!symbol) return { valid: false, error: `第 ${index + 1} 項股票缺少代號。` };
+      const validMarkets = STOCK_MARKETS.map((m) => m.id);
+      const market = validMarkets.includes(item.market) ? item.market : 'HK';
+      if (!parseLocalDate(item.buyDate)) return { valid: false, error: `第 ${index + 1} 項股票買入日期無效。` };
+      const shares = Number(item.shares);
+      if (!Number.isFinite(shares) || shares <= 0) return { valid: false, error: `第 ${index + 1} 項股票股數必須大於 0。` };
+      const buyPrice = Number(item.buyPrice);
+      if (!Number.isFinite(buyPrice) || buyPrice <= 0) return { valid: false, error: `第 ${index + 1} 項股票買入價必須大於 0。` };
+      const feesCents = item.feesCents !== undefined && item.feesCents !== null ? Number(item.feesCents) : 0;
+      if (!Number.isSafeInteger(feesCents) || feesCents < 0) return { valid: false, error: `第 ${index + 1} 項股票手續費無效。` };
+      const closePrice = Number(item.closePrice);
+      if (!Number.isFinite(closePrice) || closePrice < 0) return { valid: false, error: `第 ${index + 1} 項股票收市價無效。` };
+      const closePriceDate = parseLocalDate(item.closePriceDate) ? item.closePriceDate : item.buyDate;
+      const priceHistory = normalizePriceHistory(item.priceHistory);
+      if (priceHistory.length === 0) priceHistory.push({ date: closePriceDate, price: Math.round(closePrice * 10000) / 10000 });
+      return {
+        valid: true,
+        item: {
+          ...base,
+          symbol,
+          market,
+          buyDate: item.buyDate,
+          shares: Math.round(shares * 10000) / 10000,
+          buyPrice: Math.round(buyPrice * 10000) / 10000,
+          feesCents,
+          closePrice: Math.round(closePrice * 10000) / 10000,
+          closePriceDate,
+          priceHistory,
+        },
+      };
+    }
+
+    if (item.assetType === 'property') {
+      const costCents = Number(item.costCents);
+      const cv = Number(item.currentValueCents);
+      const mort = item.mortgageCents !== undefined && item.mortgageCents !== null ? Number(item.mortgageCents) : 0;
+      if (!Number.isSafeInteger(costCents) || costCents <= 0) return { valid: false, error: `第 ${index + 1} 項房產買入成本必須大於 0。` };
+      if (!Number.isSafeInteger(cv) || cv <= 0) return { valid: false, error: `第 ${index + 1} 項房產估算總值必須大於 0。` };
+      if (!Number.isSafeInteger(mort) || mort < 0) return { valid: false, error: `第 ${index + 1} 項房產尚欠按揭金額無效。` };
+      return {
+        valid: true,
+        item: {
+          ...base,
+          buyDate: typeof item.buyDate === 'string' && parseLocalDate(item.buyDate) ? item.buyDate : '',
+          costCents,
+          currentValueCents: cv,
+          mortgageCents: mort,
+        },
+      };
+    }
+
+    // other
+    const cv = Number(item.currentValueCents);
+    if (!Number.isSafeInteger(cv) || cv <= 0) return { valid: false, error: `第 ${index + 1} 項其他資產估值必須大於 0。` };
+    const rawCost = item.costCents !== null && item.costCents !== undefined ? Number(item.costCents) : null;
+    const costCents = rawCost !== null && Number.isSafeInteger(rawCost) && rawCost > 0 ? rawCost : null;
+    const validOther = OTHER_ASSET_CATEGORIES.map((c) => c.id);
+    return {
+      valid: true,
+      item: {
+        ...base,
+        otherCategory: validOther.includes(item.otherCategory) ? item.otherCategory : 'other',
+        buyDate: typeof item.buyDate === 'string' && parseLocalDate(item.buyDate) ? item.buyDate : '',
+        costCents,
+        currentValueCents: cv,
+      },
+    };
+  }
+
+  function generateAssetsCsv(assets, passiveIncomes = [], ratesToHKD = DEFAULT_RATES_TO_HKD, personLookupFn = null, opts = DEFAULT_ASSET_SETTINGS) {
+    const header = ['資產類別', '名稱', '銀行／代號／細項', '是否銀行', '買入日期', '股數', '買入價／成本', '收市價／現值', '收市日期', '尚欠按揭', '淨值', '未實現盈虧', '盈虧率(%)', '貨幣', '折算港幣(參考)', '對象', '備註'];
+    const rows = [header.map(escapeCsvField).join(',')];
+
+    for (const a of assets || []) {
+      const m = calculateAssetMetrics(a);
+      const pName = personLookupFn && a.personId ? personLookupFn(a.personId) : '';
+      const netHkd = (toHkdCents(m.netValueCents, a.currency, ratesToHKD) / 100).toFixed(2);
+      const pnlStr = m.hasCostBasis && m.pnlCents !== null ? (m.pnlCents / 100).toFixed(2) : '';
+      const pnlPctStr = m.hasCostBasis && m.pnlPct !== null ? m.pnlPct.toFixed(2) : '';
+
+      let detail = '';
+      let isBankStr = '';
+      let buyDate = '';
+      let sharesStr = '';
+      let costStr = '';
+      let valueStr = '';
+      let closeDate = '';
+      let mortStr = '';
+
+      if (a.assetType === 'liquid') {
+        detail = [a.bankName, getLiquidAccountTypeName(a.accountType)].filter(Boolean).join(' · ');
+        isBankStr = a.inBank ? '是' : '否';
+        valueStr = (a.currentValueCents / 100).toFixed(2);
+      } else if (a.assetType === 'stock') {
+        detail = `${a.symbol} (${a.market})`;
+        buyDate = a.buyDate;
+        sharesStr = String(a.shares);
+        costStr = String(a.buyPrice);
+        valueStr = String(a.closePrice);
+        closeDate = a.closePriceDate || '';
+      } else if (a.assetType === 'property') {
+        detail = '房地產';
+        buyDate = a.buyDate || '';
+        costStr = (a.costCents / 100).toFixed(2);
+        valueStr = (a.currentValueCents / 100).toFixed(2);
+        mortStr = a.mortgageCents > 0 ? (a.mortgageCents / 100).toFixed(2) : '0.00';
+      } else {
+        detail = getOtherAssetCategoryName(a.otherCategory);
+        buyDate = a.buyDate || '';
+        costStr = m.hasCostBasis ? (a.costCents / 100).toFixed(2) : '';
+        valueStr = (a.currentValueCents / 100).toFixed(2);
+      }
+
+      rows.push(
+        [
+          getAssetTypeName(a.assetType),
+          a.name,
+          detail,
+          isBankStr,
+          buyDate,
+          sharesStr,
+          costStr,
+          valueStr,
+          closeDate,
+          mortStr,
+          (m.netValueCents / 100).toFixed(2),
+          pnlStr,
+          pnlPctStr,
+          a.currency,
+          netHkd,
+          pName,
+          a.note || '',
+        ]
+          .map(escapeCsvField)
+          .join(',')
+      );
+    }
+
+    if (opts && opts.includeActiveDeposits !== false) {
+      for (const dep of passiveIncomes || []) {
+        if (!dep || dep.settled) continue;
+        const pName = personLookupFn && dep.personId ? personLookupFn(dep.personId) : '';
+        rows.push(
+          [
+            '定期存款（自動同步）',
+            dep.institution,
+            getPassiveTypeName(dep.passiveType),
+            '是',
+            dep.startDate,
+            '',
+            (dep.principalCents / 100).toFixed(2),
+            (dep.principalCents / 100).toFixed(2),
+            dep.endDate,
+            '',
+            (dep.principalCents / 100).toFixed(2),
+            '',
+            '',
+            dep.currency,
+            (toHkdCents(dep.principalCents, dep.currency, ratesToHKD) / 100).toFixed(2),
+            pName,
+            dep.note || '',
+          ]
+            .map(escapeCsvField)
+            .join(',')
+        );
+      }
+    }
+
+    return '\uFEFF' + rows.join('\r\n');
+  }
+
   function validateImportedState(rawObj) {
     if (!rawObj || typeof rawObj !== 'object') return { valid: false, error: 'JSON 檔案格式無效。' };
     if (!Array.isArray(rawObj.transactions)) return { valid: false, error: '缺少有效的 transactions 陣列。' };
@@ -1045,15 +1570,32 @@
       }
     }
 
+    const cleanedAssets = [];
+    if (rawObj.assets !== undefined) {
+      if (!Array.isArray(rawObj.assets)) return { valid: false, error: 'assets 必須為陣列。' };
+      for (let i = 0; i < rawObj.assets.length; i++) {
+        const res = validateAssetObj(rawObj.assets[i], i);
+        if (!res.valid) return res;
+        cleanedAssets.push(res.item);
+      }
+    }
+
+    const rawAS = rawObj.assetSettings && typeof rawObj.assetSettings === 'object' ? rawObj.assetSettings : {};
+    const assetSettings = {
+      includeActiveDeposits: rawAS.includeActiveDeposits !== false,
+    };
+
     return {
       valid: true,
       data: {
         transactions: cleanedTx,
         recurringRules: cleanedRules,
         passiveIncomes: cleanedPassive,
+        assets: cleanedAssets,
         customCategories,
         customPeople,
         reminderSettings,
+        assetSettings,
         ratesToHKD,
         showHKDEquivalent: rawObj.showHKDEquivalent !== false,
       },
@@ -1244,7 +1786,111 @@
       createdAt: now - (passiveRaw.length - idx) * 1000,
     }));
 
-    return { transactions, recurringRules, passiveIncomes };
+    const prevDay = addDays(anchorDateStr, -1);
+    const assetsRaw = [
+      {
+        assetType: 'liquid',
+        name: '匯豐活期儲蓄戶口',
+        currency: 'HKD',
+        personId: 'family',
+        inBank: true,
+        bankName: 'HSBC',
+        accountType: 'savings',
+        currentValueCents: 18500000,
+        note: '日常備用現金',
+      },
+      {
+        assetType: 'liquid',
+        name: '現金與八達通',
+        currency: 'HKD',
+        personId: 'self',
+        inBank: false,
+        bankName: '',
+        accountType: 'cash',
+        currentValueCents: 1200000,
+        note: '銀包及電子錢包',
+      },
+      {
+        assetType: 'stock',
+        name: '匯豐控股',
+        currency: 'HKD',
+        personId: 'family',
+        symbol: '0005.HK',
+        market: 'HK',
+        buyDate: addDays(anchorDateStr, -180),
+        shares: 2000,
+        buyPrice: 68.5,
+        feesCents: 45000,
+        closePrice: 78.2,
+        closePriceDate: anchorDateStr,
+        priceHistory: [
+          { date: prevDay, price: 77.6 },
+          { date: anchorDateStr, price: 78.2 },
+        ],
+        note: '長線收息股',
+      },
+      {
+        assetType: 'stock',
+        name: 'Vanguard S&P 500 ETF',
+        currency: 'USD',
+        personId: 'self',
+        symbol: 'VOO',
+        market: 'US',
+        buyDate: addDays(anchorDateStr, -240),
+        shares: 20,
+        buyPrice: 465,
+        feesCents: 1000,
+        closePrice: 542.3,
+        closePriceDate: anchorDateStr,
+        priceHistory: [
+          { date: prevDay, price: 539.1 },
+          { date: anchorDateStr, price: 542.3 },
+        ],
+        note: '美股指數核心配置',
+      },
+      {
+        assetType: 'property',
+        name: '沙田兩房自住單位',
+        currency: 'HKD',
+        personId: 'family',
+        buyDate: '2021-06-15',
+        costCents: 680000000,
+        currentValueCents: 720000000,
+        mortgageCents: 310000000,
+        note: '銀行網上估價參考',
+      },
+      {
+        assetType: 'other',
+        name: '電動私家車',
+        currency: 'HKD',
+        personId: 'family',
+        otherCategory: 'vehicle',
+        buyDate: '2024-03-10',
+        costCents: 28000000,
+        currentValueCents: 19500000,
+        note: '按二手市場估值折舊',
+      },
+      {
+        assetType: 'other',
+        name: '名錶與實金收藏',
+        currency: 'HKD',
+        personId: 'wife',
+        otherCategory: 'luxury',
+        buyDate: '2023-11-01',
+        costCents: 9500000,
+        currentValueCents: 11200000,
+        note: '保值貴重品',
+      },
+    ];
+
+    const assets = assetsRaw.map((item, idx) => ({
+      id: `demo_asset_${now}_${idx}`,
+      ...item,
+      createdAt: now - (assetsRaw.length - idx) * 1000,
+      updatedAt: now - (assetsRaw.length - idx) * 1000,
+    }));
+
+    return { transactions, recurringRules, passiveIncomes, assets };
   }
 
   function buildDemoTransactions(anchorDateStr) {
@@ -1338,6 +1984,18 @@
       getExpiringDepositsSummary,
       aggregatePassiveIncomes,
       generatePassiveCsv,
+      ASSET_TYPES,
+      STOCK_MARKETS,
+      LIQUID_ACCOUNT_TYPES,
+      OTHER_ASSET_CATEGORIES,
+      DEFAULT_ASSET_SETTINGS,
+      parsePositiveDecimal,
+      parseNonNegativeDecimal,
+      calculateAssetMetrics,
+      applyStockClosePriceUpdate,
+      parseBulkStockQuotesText,
+      aggregateAssets,
+      generateAssetsCsv,
     };
   }
 
@@ -1356,9 +2014,11 @@
     transactions: [],
     recurringRules: [],
     passiveIncomes: [],
+    assets: [],
     customCategories: { income: [], expense: [] },
     customPeople: [],
     reminderSettings: { ...DEFAULT_REMINDER_SETTINGS },
+    assetSettings: { ...DEFAULT_ASSET_SETTINGS },
     ratesToHKD: { ...DEFAULT_RATES_TO_HKD },
     showHKDEquivalent: true,
   });
@@ -1422,6 +2082,11 @@
     editingPassiveId: null,
     confirmDeletePassiveId: null,
     pendingSettleDepositId: null,
+    assetFilter: 'all',
+    assetFormType: 'liquid',
+    assetFormOpen: false,
+    editingAssetId: null,
+    confirmDeleteAssetId: null,
   };
 
   let toastTimer = null;
@@ -1678,6 +2343,8 @@
     const depActiveCount = (state.passiveIncomes || []).filter((d) => !d.settled).length;
     const pTabCount = document.getElementById('passive-tab-count');
     if (pTabCount) pTabCount.textContent = String(depActiveCount);
+    const aTabCount = document.getElementById('assets-tab-count');
+    if (aTabCount) aTabCount.textContent = String((state.assets || []).length);
   }
 
   function formatUnpaidAmountShort(agg) {
@@ -3251,6 +3918,899 @@
     container.appendChild(table);
   }
 
+  // =========================================================
+  // Net Worth & Asset Calculator View & Actions
+  // =========================================================
+
+  function populateAssetPersonSelect() {
+    const sel = document.getElementById('asset-person');
+    if (!sel) return;
+    const prev = sel.value;
+    sel.textContent = '';
+    const noneOpt = createEl('option', '', '不標記');
+    noneOpt.value = '';
+    sel.appendChild(noneOpt);
+    for (const p of getPeopleList()) {
+      const o = createEl('option', '', p.name);
+      o.value = p.id;
+      sel.appendChild(o);
+    }
+    sel.value = Array.from(sel.options).some((o) => o.value === prev) ? prev : '';
+  }
+
+  function formatSignedPnl(cents, currency, pct = null) {
+    const money = formatMoney(cents, currency, { signed: true });
+    if (pct === null || pct === undefined || !Number.isFinite(pct)) return money;
+    return `${money} (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)`;
+  }
+
+  function getPnlClass(cents) {
+    if (cents > 0) return 'pnl-up';
+    if (cents < 0) return 'pnl-down';
+    return 'pnl-flat';
+  }
+
+  function renderAssetFormType() {
+    document.querySelectorAll('[data-asset-form-type]').forEach((btn) => {
+      const active = btn.dataset.assetFormType === ui.assetFormType;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+    ['liquid', 'stock', 'property', 'other'].forEach((t) => {
+      const el = document.getElementById(`asset-fields-${t}`);
+      if (el) el.hidden = ui.assetFormType !== t;
+    });
+    renderAssetCalcPreview();
+  }
+
+  function renderAssetCalcPreview() {
+    const l1 = document.getElementById('asset-calc-l1');
+    const v1 = document.getElementById('asset-calc-v1');
+    const l2 = document.getElementById('asset-calc-l2');
+    const v2 = document.getElementById('asset-calc-v2');
+    const l3 = document.getElementById('asset-calc-l3');
+    const v3 = document.getElementById('asset-calc-v3');
+    const l4 = document.getElementById('asset-calc-l4');
+    const v4 = document.getElementById('asset-calc-v4');
+    const hkdHint = document.getElementById('asset-calc-hkd-hint');
+    if (!l1 || !v1) return;
+
+    const currency = document.getElementById('asset-currency').value || 'HKD';
+    v3.className = 'calc-metric-value';
+    v4.className = 'calc-metric-value';
+    hkdHint.hidden = true;
+
+    if (ui.assetFormType === 'liquid') {
+      const cents = parseAmountToCentsAllowZero(document.getElementById('asset-liquid-amount').value);
+      const inBank = document.getElementById('asset-in-bank').value === 'yes';
+      l1.textContent = '目前結餘'; v1.textContent = cents !== null ? formatMoney(cents, currency) : '—';
+      l2.textContent = '存放位置'; v2.textContent = inBank ? '銀行帳戶' : '非銀行現金／錢包';
+      l3.textContent = '計入淨資產'; v3.textContent = cents !== null ? formatMoney(cents, currency) : '—';
+      l4.textContent = '流動性'; v4.textContent = '高（即時可用）';
+      if (cents !== null && currency !== 'HKD' && state.showHKDEquivalent) {
+        hkdHint.textContent = `折算港幣參考 ≈ ${formatMoney(toHkdCents(cents, currency, state.ratesToHKD), 'HKD')}`;
+        hkdHint.hidden = false;
+      }
+      return;
+    }
+
+    if (ui.assetFormType === 'stock') {
+      const shares = parsePositiveDecimal(document.getElementById('asset-stock-shares').value, 4);
+      const buyPrice = parsePositiveDecimal(document.getElementById('asset-stock-buy-price').value, 4);
+      const closePrice = parseNonNegativeDecimal(document.getElementById('asset-stock-close-price').value, 4);
+      const feesCents = parseAmountToCentsAllowZero(document.getElementById('asset-stock-fees').value || '0') || 0;
+      l1.textContent = '總買入成本（含費）';
+      l2.textContent = '最新收市市值';
+      l3.textContent = '未實現盈虧';
+      l4.textContent = '回報率';
+      if (!shares || !buyPrice) {
+        v1.textContent = '—'; v2.textContent = '—'; v3.textContent = '—'; v4.textContent = '—';
+        return;
+      }
+      const m = calculateAssetMetrics({
+        assetType: 'stock',
+        shares,
+        buyPrice,
+        feesCents,
+        closePrice: closePrice !== null ? closePrice : buyPrice,
+        priceHistory: [],
+      });
+      v1.textContent = formatMoney(m.costCents, currency);
+      v2.textContent = formatMoney(m.grossValueCents, currency);
+      v3.textContent = formatMoney(m.pnlCents, currency, { signed: true });
+      v3.className = `calc-metric-value ${getPnlClass(m.pnlCents)}`;
+      v4.textContent = m.pnlPct !== null ? `${m.pnlPct >= 0 ? '+' : ''}${m.pnlPct.toFixed(2)}%` : '—';
+      v4.className = `calc-metric-value ${getPnlClass(m.pnlCents)}`;
+      if (currency !== 'HKD' && state.showHKDEquivalent) {
+        hkdHint.textContent = `折算港幣參考：市值 ≈ ${formatMoney(toHkdCents(m.grossValueCents, currency, state.ratesToHKD), 'HKD')}｜盈虧 ≈ ${formatMoney(toHkdCents(m.pnlCents, currency, state.ratesToHKD), 'HKD', { signed: true })}`;
+        hkdHint.hidden = false;
+      }
+      return;
+    }
+
+    if (ui.assetFormType === 'property') {
+      const costCents = parseAmountToCents(document.getElementById('asset-prop-cost').value);
+      const valCents = parseAmountToCents(document.getElementById('asset-prop-value').value);
+      const mortCents = parseAmountToCentsAllowZero(document.getElementById('asset-prop-mortgage').value || '0') || 0;
+      l1.textContent = '估算總值';
+      l2.textContent = '尚欠按揭';
+      l3.textContent = '房產淨值';
+      l4.textContent = '帳面升跌（對比成本）';
+      v1.textContent = valCents ? formatMoney(valCents, currency) : '—';
+      v2.textContent = formatMoney(mortCents, currency);
+      if (valCents) {
+        v3.textContent = formatMoney(valCents - mortCents, currency);
+      } else {
+        v3.textContent = '—';
+      }
+      if (valCents && costCents) {
+        const pnl = valCents - costCents;
+        const pct = (pnl / costCents) * 100;
+        v4.textContent = formatSignedPnl(pnl, currency, pct);
+        v4.className = `calc-metric-value ${getPnlClass(pnl)}`;
+      } else {
+        v4.textContent = '—';
+      }
+      if (valCents && currency !== 'HKD' && state.showHKDEquivalent) {
+        hkdHint.textContent = `淨值折算港幣參考 ≈ ${formatMoney(toHkdCents(valCents - mortCents, currency, state.ratesToHKD), 'HKD')}`;
+        hkdHint.hidden = false;
+      }
+      return;
+    }
+
+    // other
+    const costCents = parseAmountToCents(document.getElementById('asset-other-cost').value);
+    const valCents = parseAmountToCents(document.getElementById('asset-other-value').value);
+    l1.textContent = '目前估算價值';
+    l2.textContent = '買入成本';
+    l3.textContent = '帳面盈虧';
+    l4.textContent = '折舊／升值率';
+    v1.textContent = valCents ? formatMoney(valCents, currency) : '—';
+    v2.textContent = costCents ? formatMoney(costCents, currency) : '未填寫';
+    if (valCents && costCents) {
+      const pnl = valCents - costCents;
+      const pct = (pnl / costCents) * 100;
+      v3.textContent = formatMoney(pnl, currency, { signed: true });
+      v3.className = `calc-metric-value ${getPnlClass(pnl)}`;
+      v4.textContent = `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`;
+      v4.className = `calc-metric-value ${getPnlClass(pnl)}`;
+    } else {
+      v3.textContent = '—';
+      v4.textContent = '—';
+    }
+    if (valCents && currency !== 'HKD' && state.showHKDEquivalent) {
+      hkdHint.textContent = `折算港幣參考 ≈ ${formatMoney(toHkdCents(valCents, currency, state.ratesToHKD), 'HKD')}`;
+      hkdHint.hidden = false;
+    }
+  }
+
+  function openNewAssetForm(defaultType = null) {
+    ui.editingAssetId = null;
+    ui.assetFormOpen = true;
+    ui.assetFormType = defaultType && ASSET_TYPES.some((t) => t.id === defaultType) ? defaultType : (ui.assetFilter !== 'all' ? ui.assetFilter : 'liquid');
+    populateAssetPersonSelect();
+    document.getElementById('asset-form-title').textContent = '新增資產';
+    document.getElementById('asset-submit').textContent = '儲存資產紀錄';
+    document.getElementById('asset-form-error').hidden = true;
+
+    document.getElementById('asset-name').value = '';
+    document.getElementById('asset-currency').value = 'HKD';
+    document.getElementById('asset-person').value = '';
+    document.getElementById('asset-note').value = '';
+    document.getElementById('asset-in-bank').value = 'yes';
+    document.getElementById('asset-bank-name').value = '';
+    document.getElementById('asset-account-type').value = 'savings';
+    document.getElementById('asset-liquid-amount').value = '';
+
+    document.getElementById('asset-stock-market').value = 'HK';
+    document.getElementById('asset-stock-symbol').value = '';
+    document.getElementById('asset-stock-buy-date').value = todayStr;
+    document.getElementById('asset-stock-shares').value = '';
+    document.getElementById('asset-stock-buy-price').value = '';
+    document.getElementById('asset-stock-fees').value = '0';
+    document.getElementById('asset-stock-close-price').value = '';
+    document.getElementById('asset-stock-close-date').value = todayStr;
+
+    document.getElementById('asset-prop-buy-date').value = '';
+    document.getElementById('asset-prop-cost').value = '';
+    document.getElementById('asset-prop-value').value = '';
+    document.getElementById('asset-prop-mortgage').value = '0';
+
+    document.getElementById('asset-other-category').value = 'vehicle';
+    document.getElementById('asset-other-buy-date').value = '';
+    document.getElementById('asset-other-cost').value = '';
+    document.getElementById('asset-other-value').value = '';
+
+    const panel = document.getElementById('asset-form-panel');
+    panel.hidden = false;
+    renderAssetFormType();
+    panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    document.getElementById('asset-name').focus();
+  }
+
+  function closeAssetForm() {
+    ui.assetFormOpen = false;
+    ui.editingAssetId = null;
+    const panel = document.getElementById('asset-form-panel');
+    if (panel) panel.hidden = true;
+  }
+
+  function startEditAsset(id) {
+    const asset = (state.assets || []).find((a) => a.id === id);
+    if (!asset) return;
+    ui.editingAssetId = asset.id;
+    ui.assetFormOpen = true;
+    ui.assetFormType = asset.assetType;
+    populateAssetPersonSelect();
+
+    document.getElementById('asset-form-title').textContent = `編輯${getAssetTypeName(asset.assetType)}`;
+    document.getElementById('asset-submit').textContent = '更新資產紀錄';
+    document.getElementById('asset-form-error').hidden = true;
+
+    document.getElementById('asset-name').value = asset.name;
+    document.getElementById('asset-currency').value = asset.currency;
+    document.getElementById('asset-person').value = asset.personId || '';
+    document.getElementById('asset-note').value = asset.note || '';
+
+    if (asset.assetType === 'liquid') {
+      document.getElementById('asset-in-bank').value = asset.inBank ? 'yes' : 'no';
+      document.getElementById('asset-bank-name').value = asset.bankName || '';
+      document.getElementById('asset-account-type').value = asset.accountType || 'savings';
+      document.getElementById('asset-liquid-amount').value = (asset.currentValueCents / 100).toFixed(2);
+    } else if (asset.assetType === 'stock') {
+      document.getElementById('asset-stock-market').value = asset.market || 'HK';
+      document.getElementById('asset-stock-symbol').value = asset.symbol || '';
+      document.getElementById('asset-stock-buy-date').value = asset.buyDate || todayStr;
+      document.getElementById('asset-stock-shares').value = String(asset.shares);
+      document.getElementById('asset-stock-buy-price').value = String(asset.buyPrice);
+      document.getElementById('asset-stock-fees').value = ((asset.feesCents || 0) / 100).toFixed(2);
+      document.getElementById('asset-stock-close-price').value = String(asset.closePrice);
+      document.getElementById('asset-stock-close-date').value = asset.closePriceDate || todayStr;
+    } else if (asset.assetType === 'property') {
+      document.getElementById('asset-prop-buy-date').value = asset.buyDate || '';
+      document.getElementById('asset-prop-cost').value = (asset.costCents / 100).toFixed(2);
+      document.getElementById('asset-prop-value').value = (asset.currentValueCents / 100).toFixed(2);
+      document.getElementById('asset-prop-mortgage').value = ((asset.mortgageCents || 0) / 100).toFixed(2);
+    } else {
+      document.getElementById('asset-other-category').value = asset.otherCategory || 'other';
+      document.getElementById('asset-other-buy-date').value = asset.buyDate || '';
+      document.getElementById('asset-other-cost').value = asset.costCents ? (asset.costCents / 100).toFixed(2) : '';
+      document.getElementById('asset-other-value').value = (asset.currentValueCents / 100).toFixed(2);
+    }
+
+    const panel = document.getElementById('asset-form-panel');
+    panel.hidden = false;
+    renderAssetFormType();
+    panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  function handleAssetFormSubmit(e) {
+    e.preventDefault();
+    const errEl = document.getElementById('asset-form-error');
+    errEl.hidden = true;
+    const showErr = (msg) => { errEl.textContent = msg; errEl.hidden = false; };
+
+    const name = document.getElementById('asset-name').value.trim();
+    if (!name) { showErr('請輸入資產名稱。'); return; }
+    const currency = document.getElementById('asset-currency').value || 'HKD';
+    const personId = document.getElementById('asset-person').value || '';
+    const note = document.getElementById('asset-note').value.trim().slice(0, 120);
+
+    const existingIdx = ui.editingAssetId ? (state.assets || []).findIndex((a) => a.id === ui.editingAssetId) : -1;
+    const existing = existingIdx !== -1 ? state.assets[existingIdx] : null;
+
+    let payload = { assetType: ui.assetFormType, name: name.slice(0, 50), currency, personId, note };
+
+    if (ui.assetFormType === 'liquid') {
+      const amt = parseAmountToCentsAllowZero(document.getElementById('asset-liquid-amount').value);
+      if (amt === null) { showErr('請輸入有效的結餘金額（可為 0，最多兩位小數）。'); return; }
+      payload = {
+        ...payload,
+        inBank: document.getElementById('asset-in-bank').value === 'yes',
+        bankName: document.getElementById('asset-bank-name').value.trim().slice(0, 40),
+        accountType: document.getElementById('asset-account-type').value || 'savings',
+        currentValueCents: amt,
+      };
+    } else if (ui.assetFormType === 'stock') {
+      const symbol = document.getElementById('asset-stock-symbol').value.trim().toUpperCase().slice(0, 20);
+      if (!symbol) { showErr('請輸入股票代號（如：0005.HK、VOO）。'); return; }
+      const buyDate = document.getElementById('asset-stock-buy-date').value;
+      if (!parseLocalDate(buyDate)) { showErr('請選擇有效的買入日期。'); return; }
+      const shares = parsePositiveDecimal(document.getElementById('asset-stock-shares').value, 4);
+      if (!shares) { showErr('請輸入大於 0 的持有股數。'); return; }
+      const buyPrice = parsePositiveDecimal(document.getElementById('asset-stock-buy-price').value, 4);
+      if (!buyPrice) { showErr('請輸入大於 0 的買入價。'); return; }
+      const feesRaw = document.getElementById('asset-stock-fees').value.trim();
+      const feesCents = feesRaw ? parseAmountToCentsAllowZero(feesRaw) : 0;
+      if (feesCents === null) { showErr('請輸入有效的手續費金額。'); return; }
+      const closeRaw = document.getElementById('asset-stock-close-price').value.trim();
+      const closePrice = closeRaw ? parseNonNegativeDecimal(closeRaw, 4) : buyPrice;
+      if (closePrice === null) { showErr('請輸入有效的最新收市價。'); return; }
+      const closePriceDate = document.getElementById('asset-stock-close-date').value || todayStr;
+      if (!parseLocalDate(closePriceDate)) { showErr('請選擇有效的收市價日期。'); return; }
+
+      const baseStock = {
+        ...payload,
+        symbol,
+        market: document.getElementById('asset-stock-market').value || 'HK',
+        buyDate,
+        shares,
+        buyPrice,
+        feesCents,
+        closePrice: existing && existing.assetType === 'stock' ? existing.closePrice : closePrice,
+        closePriceDate: existing && existing.assetType === 'stock' ? existing.closePriceDate : closePriceDate,
+        priceHistory: existing && existing.assetType === 'stock' ? existing.priceHistory : [],
+      };
+      payload = applyStockClosePriceUpdate(baseStock, closePrice, closePriceDate);
+    } else if (ui.assetFormType === 'property') {
+      const costCents = parseAmountToCents(document.getElementById('asset-prop-cost').value);
+      if (!costCents) { showErr('請輸入大於 0 的買入總成本。'); return; }
+      const currentValueCents = parseAmountToCents(document.getElementById('asset-prop-value').value);
+      if (!currentValueCents) { showErr('請輸入大於 0 的目前估算總值。'); return; }
+      const mortRaw = document.getElementById('asset-prop-mortgage').value.trim();
+      const mortgageCents = mortRaw ? parseAmountToCentsAllowZero(mortRaw) : 0;
+      if (mortgageCents === null) { showErr('請輸入有效的尚欠按揭金額。'); return; }
+      const buyDate = document.getElementById('asset-prop-buy-date').value;
+      payload = {
+        ...payload,
+        buyDate: parseLocalDate(buyDate) ? buyDate : '',
+        costCents,
+        currentValueCents,
+        mortgageCents,
+      };
+    } else {
+      const currentValueCents = parseAmountToCents(document.getElementById('asset-other-value').value);
+      if (!currentValueCents) { showErr('請輸入大於 0 的目前估算價值。'); return; }
+      const costRaw = document.getElementById('asset-other-cost').value.trim();
+      const costCents = costRaw ? parseAmountToCents(costRaw) : null;
+      if (costRaw && !costCents) { showErr('買入成本須大於 0（或留空）。'); return; }
+      const buyDate = document.getElementById('asset-other-buy-date').value;
+      payload = {
+        ...payload,
+        otherCategory: document.getElementById('asset-other-category').value || 'other',
+        buyDate: parseLocalDate(buyDate) ? buyDate : '',
+        costCents,
+        currentValueCents,
+      };
+    }
+
+    if (!Array.isArray(state.assets)) state.assets = [];
+    if (existing) {
+      state.assets[existingIdx] = { ...existing, ...payload, updatedAt: Date.now() };
+      showToast(`已更新資產「${payload.name}」`);
+    } else {
+      state.assets.push({
+        id: `asset_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        ...payload,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+      showToast(`已新增${getAssetTypeName(payload.assetType)}「${payload.name}」`);
+    }
+
+    saveState();
+    closeAssetForm();
+    renderCurrentView();
+  }
+
+  function deleteAsset(id) {
+    state.assets = (state.assets || []).filter((a) => a.id !== id);
+    ui.confirmDeleteAssetId = null;
+    if (ui.editingAssetId === id) closeAssetForm();
+    saveState();
+    renderCurrentView();
+    showToast('已刪除資產紀錄');
+  }
+
+  function openBatchPricesModal(focusAssetId = null) {
+    const stocks = (state.assets || []).filter((a) => a.assetType === 'stock');
+    if (stocks.length === 0) {
+      showToast('暫無股票資產可供更新收市價，請先新增股票');
+      return;
+    }
+    document.getElementById('batch-price-date').value = todayStr;
+    document.getElementById('batch-price-paste').value = '';
+    document.getElementById('batch-price-error').hidden = true;
+
+    const wrap = document.getElementById('batch-price-list');
+    wrap.textContent = '';
+    const table = createEl('table', 'batch-price-table');
+    const thead = document.createElement('thead');
+    const hr = document.createElement('tr');
+    ['股票', '股數', '現有收市價', '新收市價'].forEach((lbl, idx) => {
+      hr.appendChild(createEl('th', idx >= 1 ? 'num-col' : '', lbl));
+    });
+    thead.appendChild(hr);
+    table.appendChild(thead);
+
+    const tbody = document.createElement('tbody');
+    let focusInput = null;
+    for (const s of stocks) {
+      const tr = document.createElement('tr');
+      const tdName = document.createElement('td');
+      tdName.appendChild(createEl('strong', '', s.symbol));
+      tdName.appendChild(createEl('div', 'deposit-note-sub', `${s.name} · ${s.currency}`));
+      tr.appendChild(tdName);
+      tr.appendChild(createEl('td', 'num-col', String(s.shares)));
+      const tdCur = createEl('td', 'num-col');
+      tdCur.appendChild(createEl('div', '', `${s.currency} ${s.closePrice}`));
+      tdCur.appendChild(createEl('div', 'deposit-note-sub', s.closePriceDate || ''));
+      tr.appendChild(tdCur);
+
+      const tdInp = document.createElement('td', 'num-col');
+      const inp = createEl('input', 'text-input compact tabular');
+      inp.type = 'text';
+      inp.inputMode = 'decimal';
+      inp.dataset.stockId = s.id;
+      inp.dataset.stockSymbol = s.symbol.toUpperCase();
+      inp.value = String(s.closePrice);
+      inp.style.maxWidth = '120px';
+      inp.style.textAlign = 'right';
+      tdInp.appendChild(inp);
+      tr.appendChild(tdInp);
+      tbody.appendChild(tr);
+      if (focusAssetId && s.id === focusAssetId) focusInput = inp;
+    }
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    openModal('modal-batch-prices');
+    if (focusInput) { focusInput.focus(); focusInput.select(); }
+  }
+
+  function applyPastedStockQuotes() {
+    const raw = document.getElementById('batch-price-paste').value;
+    const parsed = parseBulkStockQuotesText(raw);
+    const symbols = Object.keys(parsed);
+    if (symbols.length === 0) {
+      showToast('未識別到有效報價（範例：0005.HK 78.50）');
+      return;
+    }
+    let matched = 0;
+    document.querySelectorAll('#batch-price-list input[data-stock-symbol]').forEach((inp) => {
+      const sym = inp.dataset.stockSymbol;
+      if (parsed[sym] !== undefined) {
+        inp.value = String(parsed[sym]);
+        matched += 1;
+      }
+    });
+    showToast(`已套用 ${matched} 隻股票報價`);
+  }
+
+  function saveBatchStockPrices() {
+    const errEl = document.getElementById('batch-price-error');
+    errEl.hidden = true;
+    const dateVal = document.getElementById('batch-price-date').value;
+    if (!parseLocalDate(dateVal)) {
+      errEl.textContent = '請選擇有效的收市價日期。';
+      errEl.hidden = false;
+      return;
+    }
+
+    const updates = [];
+    for (const inp of document.querySelectorAll('#batch-price-list input[data-stock-id]')) {
+      const p = parseNonNegativeDecimal(inp.value, 4);
+      if (p === null) {
+        errEl.textContent = `${inp.dataset.stockSymbol} 的收市價無效。`;
+        errEl.hidden = false;
+        return;
+      }
+      updates.push({ id: inp.dataset.stockId, price: p });
+    }
+
+    state.assets = (state.assets || []).map((a) => {
+      const u = updates.find((x) => x.id === a.id);
+      return u ? applyStockClosePriceUpdate(a, u.price, dateVal) : a;
+    });
+
+    saveState();
+    closeModal('modal-batch-prices');
+    renderCurrentView();
+    showToast(`已更新 ${updates.length} 隻股票於 ${dateVal} 的收市價`);
+  }
+
+  function handleExportAssetsCsv() {
+    const includeDeps = state.assetSettings ? state.assetSettings.includeActiveDeposits !== false : true;
+    const hasDeposits = includeDeps && (state.passiveIncomes || []).some((d) => !d.settled);
+    if ((state.assets || []).length === 0 && !hasDeposits) {
+      showToast('目前沒有資產紀錄可供匯出');
+      return;
+    }
+    triggerDownload(
+      generateAssetsCsv(state.assets || [], state.passiveIncomes || [], state.ratesToHKD, getPersonName, state.assetSettings),
+      `assets_${todayStr}.csv`,
+      'text/csv;charset=utf-8'
+    );
+    showToast('已匯出資產計算明細 CSV');
+  }
+
+  function renderAssetRowActions(asset) {
+    const wrap = createEl('div', 'deposit-actions');
+    if (ui.confirmDeleteAssetId === asset.id) {
+      const yb = createEl('button', 'btn-danger', '確認刪除');
+      yb.type = 'button';
+      yb.addEventListener('click', () => deleteAsset(asset.id));
+      const nb = createEl('button', 'row-btn', '取消');
+      nb.type = 'button';
+      nb.addEventListener('click', () => { ui.confirmDeleteAssetId = null; renderAssetsView(); });
+      wrap.appendChild(yb);
+      wrap.appendChild(nb);
+      return wrap;
+    }
+    if (asset.assetType === 'stock') {
+      const qBtn = createEl('button', 'fill-bill-btn', '更新收市價');
+      qBtn.type = 'button';
+      qBtn.addEventListener('click', () => openBatchPricesModal(asset.id));
+      wrap.appendChild(qBtn);
+    }
+    const eBtn = createEl('button', 'row-btn', '編輯');
+    eBtn.type = 'button';
+    eBtn.addEventListener('click', () => startEditAsset(asset.id));
+    const dBtn = createEl('button', 'row-btn danger', '刪除');
+    dBtn.type = 'button';
+    dBtn.addEventListener('click', () => { ui.confirmDeleteAssetId = asset.id; renderAssetsView(); });
+    wrap.appendChild(eBtn);
+    wrap.appendChild(dBtn);
+    return wrap;
+  }
+
+  function renderAssetSectionCard(title, subtotalHkdCents, headers, buildRowsFn, emptyText) {
+    const card = createEl('section', 'panel ledger-panel');
+    const head = createEl('div', 'ledger-header');
+    const tWrap = createEl('div', 'ledger-title-wrap');
+    tWrap.appendChild(createEl('h3', 'panel-title', title));
+    head.appendChild(tWrap);
+    head.appendChild(createEl('span', 'asset-section-subtotal', `小計折算港幣：${formatMoney(subtotalHkdCents, 'HKD')}`));
+    card.appendChild(head);
+
+    const wrap = createEl('div', 'passive-table-wrap');
+    const rows = buildRowsFn();
+    if (rows.length === 0) {
+      wrap.appendChild(createEl('p', 'subtle-note', emptyText));
+      card.appendChild(wrap);
+      return card;
+    }
+    const table = createEl('table', 'passive-table');
+    const thead = document.createElement('thead');
+    const hr = document.createElement('tr');
+    headers.forEach(([label, isNum]) => hr.appendChild(createEl('th', isNum ? 'num-col' : '', label)));
+    thead.appendChild(hr);
+    table.appendChild(thead);
+    const tbody = document.createElement('tbody');
+    rows.forEach((tr) => tbody.appendChild(tr));
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    card.appendChild(wrap);
+    return card;
+  }
+
+  function renderAssetsView() {
+    const includeDeps = state.assetSettings ? state.assetSettings.includeActiveDeposits !== false : true;
+    const chk = document.getElementById('toggle-assets-include-deposits');
+    if (chk) chk.checked = includeDeps;
+
+    const assets = state.assets || [];
+    const agg = aggregateAssets(assets, state.passiveIncomes || [], state.ratesToHKD, { includeActiveDeposits: includeDeps });
+
+    const totalItemsCount = assets.length + (includeDeps ? agg.activeDepositsCount : 0);
+    document.getElementById('assets-stats-count').textContent = `資產 ${totalItemsCount} 項`;
+    document.getElementById('assets-stats-stock-date').textContent = agg.latestStockCloseDate ? `股票收市日：${agg.latestStockCloseDate}` : '股票收市日：—';
+
+    document.querySelectorAll('[data-asset-filter]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.assetFilter === ui.assetFilter);
+    });
+
+    // KPI 1: Net Worth
+    const kpiNet = document.getElementById('assets-kpi-net');
+    kpiNet.textContent = '';
+    const netRow = createEl('div', 'kpi-amount-row primary-row tabular');
+    netRow.appendChild(createEl('span', 'kpi-curr-tag', 'HKD'));
+    netRow.appendChild(createEl('span', '', formatMoney(agg.netWorthHkdCents, 'HKD')));
+    kpiNet.appendChild(netRow);
+    kpiNet.appendChild(createEl('div', 'kpi-hkd-ref tabular', `總資產 ${formatMoney(agg.grossTotalHkdCents, 'HKD')}｜負債(按揭) ${formatMoney(agg.liabilitiesHkdCents, 'HKD')}`));
+
+    // KPI 2: Liquid + Active Deposits
+    const kpiLiq = document.getElementById('assets-kpi-liquid');
+    kpiLiq.textContent = '';
+    const liqSum = agg.liquidTotalHkdCents + (includeDeps ? agg.activeDepositsHkdCents : 0);
+    const liqRow = createEl('div', 'kpi-amount-row primary-row is-income tabular');
+    liqRow.appendChild(createEl('span', 'kpi-curr-tag', 'HKD'));
+    liqRow.appendChild(createEl('span', '', formatMoney(liqSum, 'HKD')));
+    kpiLiq.appendChild(liqRow);
+    kpiLiq.appendChild(createEl('div', 'kpi-hkd-ref tabular', `銀行 ${formatMoney(agg.liquidInBankHkdCents, 'HKD')} · 現金 ${formatMoney(agg.liquidNonBankHkdCents, 'HKD')}${includeDeps ? ` · 定存 ${formatMoney(agg.activeDepositsHkdCents, 'HKD')}` : ''}`));
+
+    // KPI 3: Total P&L
+    const kpiPnl = document.getElementById('assets-kpi-pnl');
+    kpiPnl.textContent = '';
+    const pnlRow = createEl('div', `kpi-amount-row primary-row tabular ${agg.totalPnlHkdCents > 0 ? 'is-income' : agg.totalPnlHkdCents < 0 ? 'is-expense' : ''}`);
+    pnlRow.appendChild(createEl('span', 'kpi-curr-tag', 'HKD'));
+    pnlRow.appendChild(createEl('span', '', formatMoney(agg.totalPnlHkdCents, 'HKD', { signed: true })));
+    kpiPnl.appendChild(pnlRow);
+    kpiPnl.appendChild(createEl('div', 'kpi-hkd-ref tabular', `股票單日 ${formatMoney(agg.stockDailyChangeHkdCents, 'HKD', { signed: true })}｜股票累計 ${formatMoney(agg.stockPnlHkdCents, 'HKD', { signed: true })}`));
+
+    // Allocation breakdown
+    const allocList = document.getElementById('assets-allocation-list');
+    const allocNote = document.getElementById('assets-allocation-note');
+    allocList.textContent = '';
+    if (agg.allocation.length === 0) {
+      allocNote.textContent = '無紀錄';
+      allocList.appendChild(createEl('p', 'subtle-note', '新增流動資金、股票、房產或其他資產後，會自動計算配置佔比。'));
+    } else {
+      allocNote.textContent = `總資產折算 ${formatMoney(agg.grossTotalHkdCents, 'HKD')}`;
+      for (const b of agg.allocation) {
+        const w = createEl('div', 'breakdown-item');
+        const h = createEl('div', 'breakdown-item-head');
+        h.appendChild(createEl('span', 'breakdown-cat', b.label));
+        const vs = createEl('span', 'breakdown-value tabular', formatMoney(b.cents, 'HKD'));
+        vs.appendChild(createEl('span', 'breakdown-pct', `${b.pct.toFixed(1)}%`));
+        h.appendChild(vs);
+        const trk = createEl('div', 'bar-track');
+        const fl = createEl('div', `bar-fill ${b.barClass}`);
+        fl.style.width = `${Math.max(2, b.pct)}%`;
+        trk.appendChild(fl);
+        w.appendChild(h);
+        w.appendChild(trk);
+        allocList.appendChild(w);
+      }
+    }
+
+    // Categorized Sections
+    const container = document.getElementById('assets-sections-container');
+    container.textContent = '';
+    if (assets.length === 0 && !(includeDeps && agg.activeDepositsCount > 0)) {
+      const emptyPanel = createEl('section', 'panel ledger-panel');
+      const em = createEl('div', 'empty-state');
+      em.style.borderTop = '0';
+      em.appendChild(createEl('p', 'empty-state-title', '暫未新增任何資產'));
+      em.appendChild(createEl('p', 'empty-state-desc', '可記錄流動資金（銀行／現金）、股票（買入與每日收市價盈虧）、房產（成本／估值／按揭）及車輛貴重品等其他資產。'));
+      const ac = createEl('div', 'empty-state-actions');
+      const ab = createEl('button', 'btn-primary compact-btn', '+ 新增第一項資產');
+      ab.type = 'button';
+      ab.addEventListener('click', () => openNewAssetForm('liquid'));
+      ac.appendChild(ab);
+      em.appendChild(ac);
+      emptyPanel.appendChild(em);
+      container.appendChild(emptyPanel);
+      return;
+    }
+
+    const showType = (t) => ui.assetFilter === 'all' || ui.assetFilter === t;
+
+    // Liquid Funds (+ synced active time deposits)
+    if (showType('liquid')) {
+      const liqAssets = assets.filter((a) => a.assetType === 'liquid');
+      const activeDeps = includeDeps ? (state.passiveIncomes || []).filter((d) => !d.settled) : [];
+      if (liqAssets.length > 0 || activeDeps.length > 0 || ui.assetFilter === 'liquid') {
+        container.appendChild(
+          renderAssetSectionCard(
+            '流動資金（銀行／現金）',
+            agg.liquidTotalHkdCents + agg.activeDepositsHkdCents,
+            [['名稱', false], ['銀行／類型', false], ['結餘金額', true], ['折算港幣', true], ['操作', true]],
+            () => {
+              const out = [];
+              for (const a of liqAssets) {
+                const tr = document.createElement('tr');
+                const tdN = document.createElement('td');
+                const top = createEl('div', 'deposit-inst-top');
+                top.appendChild(createEl('strong', '', a.name));
+                const pn = getPersonName(a.personId);
+                if (pn) top.appendChild(createEl('span', 'person-badge', pn));
+                tdN.appendChild(top);
+                if (a.note) tdN.appendChild(createEl('div', 'deposit-note-sub', a.note));
+                tr.appendChild(tdN);
+
+                const tdB = document.createElement('td');
+                const bTop = createEl('div', 'deposit-inst-top');
+                bTop.appendChild(createEl('span', `bank-badge ${a.inBank ? 'is-bank' : 'is-nonbank'}`, a.inBank ? '銀行' : '非銀行'));
+                bTop.appendChild(createEl('span', '', [a.bankName, getLiquidAccountTypeName(a.accountType)].filter(Boolean).join(' · ')));
+                tdB.appendChild(bTop);
+                tr.appendChild(tdB);
+
+                tr.appendChild(createEl('td', 'num-col', formatMoney(a.currentValueCents, a.currency)));
+                tr.appendChild(createEl('td', 'num-col', formatMoney(toHkdCents(a.currentValueCents, a.currency, state.ratesToHKD), 'HKD')));
+                const tdA = createEl('td', 'num-col');
+                tdA.appendChild(renderAssetRowActions(a));
+                tr.appendChild(tdA);
+                out.push(tr);
+              }
+              for (const dep of activeDeps) {
+                const tr = document.createElement('tr');
+                const tdN = document.createElement('td');
+                const top = createEl('div', 'deposit-inst-top');
+                top.appendChild(createEl('strong', '', dep.institution));
+                top.appendChild(createEl('span', 'tag-remind', '定存自動同步'));
+                tdN.appendChild(top);
+                tdN.appendChild(createEl('div', 'deposit-note-sub tabular', `${dep.startDate} → ${dep.endDate}（${dep.annualRatePercent}%）`));
+                tr.appendChild(tdN);
+
+                const tdB = document.createElement('td');
+                const bTop = createEl('div', 'deposit-inst-top');
+                bTop.appendChild(createEl('span', 'bank-badge is-bank', '銀行'));
+                bTop.appendChild(createEl('span', '', getPassiveTypeName(dep.passiveType)));
+                tdB.appendChild(bTop);
+                tr.appendChild(tdB);
+
+                tr.appendChild(createEl('td', 'num-col', formatMoney(dep.principalCents, dep.currency)));
+                tr.appendChild(createEl('td', 'num-col', formatMoney(toHkdCents(dep.principalCents, dep.currency, state.ratesToHKD), 'HKD')));
+                const tdA = createEl('td', 'num-col');
+                const jumpBtn = createEl('button', 'row-btn', '前往管理');
+                jumpBtn.type = 'button';
+                jumpBtn.addEventListener('click', () => switchTab('passive'));
+                tdA.appendChild(jumpBtn);
+                tr.appendChild(tdA);
+                out.push(tr);
+              }
+              return out;
+            },
+            '尚未新增流動資金項目。'
+          )
+        );
+      }
+    }
+
+    // Stocks
+    if (showType('stock')) {
+      const stockAssets = assets.filter((a) => a.assetType === 'stock');
+      if (stockAssets.length > 0 || ui.assetFilter === 'stock') {
+        container.appendChild(
+          renderAssetSectionCard(
+            '股票投資（對照每日收市價）',
+            agg.stockValueHkdCents,
+            [['股票 / 代號', false], ['買入日期 / 股數', false], ['買入價', true], ['收市價 / 日期', true], ['單日變化', true], ['總市值', true], ['累計盈虧', true], ['操作', true]],
+            () => stockAssets.map((a) => {
+              const m = calculateAssetMetrics(a);
+              const tr = document.createElement('tr');
+              const tdN = document.createElement('td');
+              const top = createEl('div', 'deposit-inst-top');
+              top.appendChild(createEl('strong', '', a.symbol));
+              top.appendChild(createEl('span', 'curr-badge', a.market));
+              const pn = getPersonName(a.personId);
+              if (pn) top.appendChild(createEl('span', 'person-badge', pn));
+              tdN.appendChild(top);
+              tdN.appendChild(createEl('div', 'deposit-note-sub', a.name));
+              tr.appendChild(tdN);
+
+              const tdBuy = document.createElement('td');
+              tdBuy.appendChild(createEl('div', 'tabular', a.buyDate));
+              tdBuy.appendChild(createEl('div', 'deposit-note-sub tabular', `${a.shares} 股${a.feesCents > 0 ? ` · 費 ${formatMoney(a.feesCents, a.currency)}` : ''}`));
+              tr.appendChild(tdBuy);
+
+              tr.appendChild(createEl('td', 'num-col', `${a.currency} ${a.buyPrice}`));
+
+              const tdClose = document.createElement('td', 'num-col');
+              tdClose.appendChild(createEl('div', '', `${a.currency} ${a.closePrice}`));
+              tdClose.appendChild(createEl('div', 'deposit-note-sub', a.closePriceDate || ''));
+              tr.appendChild(tdClose);
+
+              const tdDay = createEl('td', 'num-col');
+              if (m.dailyChangeCents !== null) {
+                tdDay.appendChild(createEl('div', getPnlClass(m.dailyChangeCents), formatMoney(m.dailyChangeCents, a.currency, { signed: true })));
+                if (m.dailyChangePct !== null) {
+                  tdDay.appendChild(createEl('div', `deposit-note-sub ${getPnlClass(m.dailyChangeCents)}`, `${m.dailyChangePct >= 0 ? '+' : ''}${m.dailyChangePct.toFixed(2)}%`));
+                }
+              } else {
+                tdDay.appendChild(createEl('span', 'pnl-flat', '首次記錄'));
+              }
+              tr.appendChild(tdDay);
+
+              tr.appendChild(createEl('td', 'num-col', formatMoney(m.grossValueCents, a.currency)));
+
+              const tdPnl = createEl('td', 'num-col');
+              tdPnl.appendChild(createEl('div', getPnlClass(m.pnlCents), formatMoney(m.pnlCents, a.currency, { signed: true })));
+              if (m.pnlPct !== null) {
+                tdPnl.appendChild(createEl('div', `deposit-note-sub ${getPnlClass(m.pnlCents)}`, `${m.pnlPct >= 0 ? '+' : ''}${m.pnlPct.toFixed(2)}%`));
+              }
+              tr.appendChild(tdPnl);
+
+              const tdA = createEl('td', 'num-col');
+              tdA.appendChild(renderAssetRowActions(a));
+              tr.appendChild(tdA);
+              return tr;
+            }),
+            '尚未新增股票投資紀錄。'
+          )
+        );
+      }
+    }
+
+    // Property
+    if (showType('property')) {
+      const propAssets = assets.filter((a) => a.assetType === 'property');
+      if (propAssets.length > 0 || ui.assetFilter === 'property') {
+        container.appendChild(
+          renderAssetSectionCard(
+            '房產（成本／估算總值／按揭淨值）',
+            agg.propertyNetHkdCents,
+            [['物業名稱', false], ['買入成本', true], ['估算總值', true], ['尚欠按揭', true], ['物業淨值', true], ['帳面升跌', true], ['操作', true]],
+            () => propAssets.map((a) => {
+              const m = calculateAssetMetrics(a);
+              const tr = document.createElement('tr');
+              const tdN = document.createElement('td');
+              const top = createEl('div', 'deposit-inst-top');
+              top.appendChild(createEl('strong', '', a.name));
+              const pn = getPersonName(a.personId);
+              if (pn) top.appendChild(createEl('span', 'person-badge', pn));
+              tdN.appendChild(top);
+              const subParts = [a.buyDate ? `購入：${a.buyDate}` : '', a.note].filter(Boolean).join(' · ');
+              if (subParts) tdN.appendChild(createEl('div', 'deposit-note-sub', subParts));
+              tr.appendChild(tdN);
+
+              tr.appendChild(createEl('td', 'num-col', formatMoney(a.costCents, a.currency)));
+              tr.appendChild(createEl('td', 'num-col', formatMoney(a.currentValueCents, a.currency)));
+              tr.appendChild(createEl('td', 'num-col', formatMoney(a.mortgageCents || 0, a.currency)));
+              const tdNet = createEl('td', 'num-col', formatMoney(m.netValueCents, a.currency));
+              tdNet.style.fontWeight = '700';
+              tr.appendChild(tdNet);
+
+              const tdPnl = createEl('td', 'num-col');
+              tdPnl.appendChild(createEl('div', getPnlClass(m.pnlCents), formatMoney(m.pnlCents, a.currency, { signed: true })));
+              if (m.pnlPct !== null) {
+                tdPnl.appendChild(createEl('div', `deposit-note-sub ${getPnlClass(m.pnlCents)}`, `${m.pnlPct >= 0 ? '+' : ''}${m.pnlPct.toFixed(2)}%`));
+              }
+              tr.appendChild(tdPnl);
+
+              const tdA = createEl('td', 'num-col');
+              tdA.appendChild(renderAssetRowActions(a));
+              tr.appendChild(tdA);
+              return tr;
+            }),
+            '尚未新增房產項目。'
+          )
+        );
+      }
+    }
+
+    // Other Assets
+    if (showType('other')) {
+      const otherAssets = assets.filter((a) => a.assetType === 'other');
+      if (otherAssets.length > 0 || ui.assetFilter === 'other') {
+        container.appendChild(
+          renderAssetSectionCard(
+            '其他資產（車輛、貴重品、黃金、強積金等）',
+            agg.otherTotalHkdCents,
+            [['名稱 / 類別', false], ['購入成本', true], ['目前估值', true], ['帳面升跌', true], ['折算港幣', true], ['操作', true]],
+            () => otherAssets.map((a) => {
+              const m = calculateAssetMetrics(a);
+              const tr = document.createElement('tr');
+              const tdN = document.createElement('td');
+              const top = createEl('div', 'deposit-inst-top');
+              top.appendChild(createEl('strong', '', a.name));
+              top.appendChild(createEl('span', 'tag-remind', getOtherAssetCategoryName(a.otherCategory)));
+              const pn = getPersonName(a.personId);
+              if (pn) top.appendChild(createEl('span', 'person-badge', pn));
+              tdN.appendChild(top);
+              const subParts = [a.buyDate ? `購入：${a.buyDate}` : '', a.note].filter(Boolean).join(' · ');
+              if (subParts) tdN.appendChild(createEl('div', 'deposit-note-sub', subParts));
+              tr.appendChild(tdN);
+
+              tr.appendChild(createEl('td', 'num-col', m.hasCostBasis ? formatMoney(a.costCents, a.currency) : '—'));
+              const tdVal = createEl('td', 'num-col', formatMoney(a.currentValueCents, a.currency));
+              tdVal.style.fontWeight = '700';
+              tr.appendChild(tdVal);
+
+              const tdPnl = createEl('td', 'num-col');
+              if (m.hasCostBasis && m.pnlCents !== null) {
+                tdPnl.appendChild(createEl('div', getPnlClass(m.pnlCents), formatMoney(m.pnlCents, a.currency, { signed: true })));
+                if (m.pnlPct !== null) {
+                  tdPnl.appendChild(createEl('div', `deposit-note-sub ${getPnlClass(m.pnlCents)}`, `${m.pnlPct >= 0 ? '+' : ''}${m.pnlPct.toFixed(2)}%`));
+                }
+              } else {
+                tdPnl.appendChild(createEl('span', 'pnl-flat', '—'));
+              }
+              tr.appendChild(tdPnl);
+
+              tr.appendChild(createEl('td', 'num-col', formatMoney(toHkdCents(a.currentValueCents, a.currency, state.ratesToHKD), 'HKD')));
+              const tdA = createEl('td', 'num-col');
+              tdA.appendChild(renderAssetRowActions(a));
+              tr.appendChild(tdA);
+              return tr;
+            }),
+            '尚未新增車輛或貴重品等其他資產。'
+          )
+        );
+      }
+    }
+  }
+
   function renderCurrentView() {
     updateRecurringTabBadge();
     renderReminderCenter();
@@ -3258,7 +4818,8 @@
     if (ui.activeTab === 'daily') renderDailyView();
     else if (ui.activeTab === 'summary') renderSummaryView();
     else if (ui.activeTab === 'recurring') renderRecurringView();
-    else renderPassiveView();
+    else if (ui.activeTab === 'passive') renderPassiveView();
+    else renderAssetsView();
   }
 
   // =========================================================
@@ -3267,7 +4828,7 @@
 
   function switchTab(tab) {
     ui.activeTab = tab;
-    ['daily', 'summary', 'recurring', 'passive'].forEach((t) => {
+    ['daily', 'summary', 'recurring', 'passive', 'assets'].forEach((t) => {
       const btn = document.getElementById(`tab-${t}`);
       const sec = document.getElementById(`view-${t}`);
       const active = t === tab;
@@ -3624,6 +5185,7 @@
     document.getElementById('custom-person-creator').hidden = true;
     renderPersonChips();
     populatePassivePersonSelect();
+    populateAssetPersonSelect();
     renderCurrentView();
   }
 
@@ -3672,7 +5234,7 @@
   function closeModal(id) { document.getElementById(id).hidden = true; }
 
   function handleDemoRequest() {
-    if (state.transactions.length > 0 || state.recurringRules.length > 0 || (state.passiveIncomes || []).length > 0) {
+    if (state.transactions.length > 0 || state.recurringRules.length > 0 || (state.passiveIncomes || []).length > 0 || (state.assets || []).length > 0) {
       openModal('modal-demo');
       return;
     }
@@ -3685,15 +5247,17 @@
       state.transactions = [...state.transactions, ...demo.transactions];
       state.recurringRules = [...state.recurringRules, ...demo.recurringRules];
       state.passiveIncomes = [...(state.passiveIncomes || []), ...(demo.passiveIncomes || [])];
+      state.assets = [...(state.assets || []), ...(demo.assets || [])];
     } else {
       state.transactions = demo.transactions;
       state.recurringRules = demo.recurringRules;
       state.passiveIncomes = demo.passiveIncomes || [];
+      state.assets = demo.assets || [];
     }
     saveState();
     closeModal('modal-demo');
     renderCurrentView();
-    showToast(`${mode === 'merge' ? '已合併加入' : '已載入'} ${demo.transactions.length} 筆單次紀錄、${demo.recurringRules.length} 項固定收支及 ${(demo.passiveIncomes || []).length} 筆定期存款`);
+    showToast(`${mode === 'merge' ? '已合併加入' : '已載入'} ${demo.transactions.length} 筆紀錄、${demo.recurringRules.length} 項固定收支、${(demo.passiveIncomes || []).length} 筆定存及 ${(demo.assets || []).length} 項資產`);
   }
 
   function openFxModal() {
@@ -3777,7 +5341,7 @@
         saveState();
         renderCurrentView();
         renderFormState();
-        setExportFeedback(`已成功匯入 ${state.transactions.length} 筆單次紀錄及 ${state.recurringRules.length} 項固定收支。`);
+        setExportFeedback(`已成功匯入 ${state.transactions.length} 筆紀錄、${state.recurringRules.length} 項固定收支、${(state.passiveIncomes || []).length} 筆定存及 ${(state.assets || []).length} 項資產。`);
         showToast('已成功匯入備份資料');
       } catch { setExportFeedback('匯入失敗：無法解析 JSON 檔案內容。', true); }
     };
@@ -3794,6 +5358,7 @@
     document.getElementById('tab-summary').addEventListener('click', () => switchTab('summary'));
     document.getElementById('tab-recurring').addEventListener('click', () => switchTab('recurring'));
     document.getElementById('tab-passive').addEventListener('click', () => switchTab('passive'));
+    document.getElementById('tab-assets').addEventListener('click', () => switchTab('assets'));
 
     // Global reminder center & daily maturity banner
     document.getElementById('alert-monthly-bills').addEventListener('click', () => {
@@ -4181,6 +5746,55 @@
     document.getElementById('btn-demo-replace').addEventListener('click', () => loadDemoData('replace'));
     document.getElementById('btn-export-csv').addEventListener('click', handleExportCsv);
     document.getElementById('btn-export-passive-csv-modal').addEventListener('click', handleExportPassiveCsv);
+    document.getElementById('btn-export-assets-csv-modal').addEventListener('click', handleExportAssetsCsv);
+
+    // Assets tab controls
+    document.getElementById('btn-toggle-asset-form').addEventListener('click', () => {
+      if (ui.assetFormOpen && !ui.editingAssetId) closeAssetForm();
+      else openNewAssetForm();
+    });
+    document.getElementById('btn-cancel-asset-edit').addEventListener('click', closeAssetForm);
+    document.getElementById('btn-export-assets-csv').addEventListener('click', handleExportAssetsCsv);
+    document.getElementById('btn-batch-stock-prices').addEventListener('click', () => openBatchPricesModal());
+    document.getElementById('toggle-assets-include-deposits').addEventListener('change', (e) => {
+      if (!state.assetSettings) state.assetSettings = { ...DEFAULT_ASSET_SETTINGS };
+      state.assetSettings.includeActiveDeposits = e.target.checked;
+      saveState();
+      renderAssetsView();
+    });
+    document.querySelectorAll('[data-asset-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        ui.assetFilter = btn.dataset.assetFilter;
+        renderAssetsView();
+      });
+    });
+    document.querySelectorAll('[data-asset-form-type]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        ui.assetFormType = btn.dataset.assetFormType;
+        renderAssetFormType();
+      });
+    });
+    document.getElementById('asset-stock-market').addEventListener('change', (e) => {
+      const m = STOCK_MARKETS.find((x) => x.id === e.target.value);
+      if (m && !ui.editingAssetId) {
+        document.getElementById('asset-currency').value = m.defaultCurrency;
+        renderAssetCalcPreview();
+      }
+    });
+    [
+      'asset-currency', 'asset-in-bank', 'asset-liquid-amount',
+      'asset-stock-shares', 'asset-stock-buy-price', 'asset-stock-fees', 'asset-stock-close-price',
+      'asset-prop-cost', 'asset-prop-value', 'asset-prop-mortgage',
+      'asset-other-cost', 'asset-other-value',
+    ].forEach((id) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.addEventListener('input', renderAssetCalcPreview);
+      el.addEventListener('change', renderAssetCalcPreview);
+    });
+    document.getElementById('asset-form').addEventListener('submit', handleAssetFormSubmit);
+    document.getElementById('btn-apply-paste-prices').addEventListener('click', applyPastedStockQuotes);
+    document.getElementById('btn-save-batch-prices').addEventListener('click', saveBatchStockPrices);
 
     // Passive income tab controls
     document.getElementById('btn-toggle-passive-form').addEventListener('click', () => {
@@ -4241,10 +5855,11 @@
       state.transactions = [];
       state.recurringRules = [];
       state.passiveIncomes = [];
+      state.assets = [];
       saveState();
       document.getElementById('clear-all-confirm').hidden = true;
       document.getElementById('btn-clear-all-step1').hidden = false;
-      setExportFeedback('已清空全部紀錄、固定收支設定與定期存款。');
+      setExportFeedback('已清空全部紀錄、固定收支、定期存款與資產項目。');
       renderCurrentView();
       showToast('已清空全部紀錄');
     });

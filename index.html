@@ -66,6 +66,14 @@
             <span id="passive-tab-count" class="tab-count tabular">0</span>
             <span id="passive-alert-dot" class="tab-alert-dot" hidden aria-hidden="true"></span>
           </button>
+          <button type="button" id="tab-assets" class="tab-btn" aria-selected="false" data-tab="assets">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21.21 15.89A10 10 0 1 1 8 2.83"></path>
+              <path d="M22 12A10 10 0 0 0 12 2v10z"></path>
+            </svg>
+            <span>資產計算</span>
+            <span id="assets-tab-count" class="tab-count tabular">0</span>
+          </button>
         </nav>
 
         <div class="header-actions" id="header-actions">
@@ -818,6 +826,266 @@
           </section>
         </div>
       </section>
+
+      <!-- Tab 5: Net Worth & Asset Calculator -->
+      <section id="view-assets" class="view-section" aria-labelledby="tab-assets" hidden>
+        <div class="summary-stack">
+          <div class="panel rec-header-bar">
+            <div class="rec-header-left">
+              <h2 class="panel-title">資產計算與淨值總覽</h2>
+              <div class="rec-stats-row tabular">
+                <span id="assets-stats-count" class="status-pill is-active">資產 0 項</span>
+                <span id="assets-stats-stock-date" class="status-pill is-ended">股票收市日：—</span>
+              </div>
+            </div>
+            <div class="rec-header-right">
+              <label class="toggle-inline">
+                <input type="checkbox" id="toggle-assets-include-deposits" checked />
+                <span>計入進行中定期存款</span>
+              </label>
+              <button type="button" id="btn-batch-stock-prices" class="btn-secondary compact-btn">更新每日收市價</button>
+              <button type="button" id="btn-export-assets-csv" class="btn-secondary compact-btn">匯出資產 CSV</button>
+              <button type="button" id="btn-toggle-asset-form" class="btn-primary compact-btn">+ 新增資產</button>
+            </div>
+          </div>
+
+          <!-- Assets KPI Strip -->
+          <div class="kpi-strip">
+            <article class="panel kpi-card">
+              <div class="kpi-label"><span class="dot dot-maturity" aria-hidden="true"></span>淨資產總值（折算港幣）</div>
+              <div id="assets-kpi-net" class="kpi-values tabular"></div>
+            </article>
+            <article class="panel kpi-card">
+              <div class="kpi-label"><span class="dot dot-income" aria-hidden="true"></span>流動資金與定期存款</div>
+              <div id="assets-kpi-liquid" class="kpi-values tabular"></div>
+            </article>
+            <article class="panel kpi-card">
+              <div class="kpi-label">投資與物業累計盈虧</div>
+              <div id="assets-kpi-pnl" class="kpi-values tabular"></div>
+            </article>
+          </div>
+
+          <!-- Asset Allocation Breakdown -->
+          <section class="panel breakdown-panel" aria-label="資產配置分佈">
+            <div class="panel-header-row">
+              <h3 class="panel-title">資產配置分佈</h3>
+              <span id="assets-allocation-note" class="subtle-note">折算港幣參考</span>
+            </div>
+            <div id="assets-allocation-list" class="breakdown-list"></div>
+          </section>
+
+          <!-- Collapsible Add / Edit Asset Form -->
+          <section id="asset-form-panel" class="panel form-panel" aria-label="新增或編輯資產" hidden>
+            <div class="form-panel-header">
+              <h3 id="asset-form-title" class="panel-title">新增資產</h3>
+              <button type="button" id="btn-cancel-asset-edit" class="text-btn">取消 / 收起</button>
+            </div>
+
+            <form id="asset-form" novalidate>
+              <div class="form-field">
+                <span class="field-label">資產類別</span>
+                <div class="asset-type-pills" role="radiogroup" aria-label="資產類別">
+                  <button type="button" class="asset-type-btn is-active" data-asset-form-type="liquid" aria-pressed="true">流動資金</button>
+                  <button type="button" class="asset-type-btn" data-asset-form-type="stock" aria-pressed="false">股票</button>
+                  <button type="button" class="asset-type-btn" data-asset-form-type="property" aria-pressed="false">房產</button>
+                  <button type="button" class="asset-type-btn" data-asset-form-type="other" aria-pressed="false">其他資產</button>
+                </div>
+              </div>
+
+              <!-- Shared Fields -->
+              <div class="passive-form-grid">
+                <div class="form-field">
+                  <label for="asset-name" class="field-label">資產名稱</label>
+                  <input type="text" id="asset-name" class="text-input" maxlength="50" placeholder="例如：匯豐活期戶口、匯豐控股、沙田單位" required />
+                </div>
+                <div class="form-field">
+                  <label for="asset-currency" class="field-label">貨幣</label>
+                  <select id="asset-currency" class="select-input">
+                    <option value="HKD">HKD 港幣</option>
+                    <option value="CNY">CNY 人民幣</option>
+                    <option value="USD">USD 美元</option>
+                    <option value="JPY">JPY 日圓</option>
+                    <option value="TWD">TWD 新台幣</option>
+                    <option value="GBP">GBP 英鎊</option>
+                    <option value="EUR">EUR 歐元</option>
+                  </select>
+                </div>
+                <div class="form-field">
+                  <label for="asset-person" class="field-label">所屬對象 <span class="optional-tag">選填</span></label>
+                  <select id="asset-person" class="select-input">
+                    <option value="">不標記</option>
+                  </select>
+                </div>
+              </div>
+
+              <!-- Type-specific: Liquid -->
+              <div id="asset-fields-liquid" class="passive-form-grid">
+                <div class="form-field">
+                  <label for="asset-in-bank" class="field-label">是否存放於銀行</label>
+                  <select id="asset-in-bank" class="select-input">
+                    <option value="yes">是（存放於銀行）</option>
+                    <option value="no">否（現金／電子錢包等）</option>
+                  </select>
+                </div>
+                <div class="form-field">
+                  <label for="asset-bank-name" class="field-label">銀行／存放機構 <span class="optional-tag">選填</span></label>
+                  <input type="text" id="asset-bank-name" class="text-input" maxlength="40" placeholder="例如：HSBC、中銀香港、八達通" />
+                </div>
+                <div class="form-field">
+                  <label for="asset-account-type" class="field-label">帳戶類型</label>
+                  <select id="asset-account-type" class="select-input">
+                    <option value="savings">銀行儲蓄／活期</option>
+                    <option value="checking">支票／往來戶口</option>
+                    <option value="broker_cash">證券戶口現金</option>
+                    <option value="wallet">電子錢包／八達通</option>
+                    <option value="cash">實體現金</option>
+                  </select>
+                </div>
+                <div class="form-field">
+                  <label for="asset-liquid-amount" class="field-label">目前結餘金額</label>
+                  <input type="text" id="asset-liquid-amount" class="text-input tabular" inputmode="decimal" autocomplete="off" placeholder="0.00" />
+                </div>
+              </div>
+
+              <!-- Type-specific: Stock -->
+              <div id="asset-fields-stock" class="passive-form-grid" hidden>
+                <div class="form-field">
+                  <label for="asset-stock-market" class="field-label">股票市場</label>
+                  <select id="asset-stock-market" class="select-input">
+                    <option value="HK">港股 (HK)</option>
+                    <option value="US">美股 (US)</option>
+                    <option value="CN">A股 (CN)</option>
+                    <option value="OTHER">其他市場</option>
+                  </select>
+                </div>
+                <div class="form-field">
+                  <label for="asset-stock-symbol" class="field-label">股票代號</label>
+                  <input type="text" id="asset-stock-symbol" class="text-input tabular" maxlength="20" placeholder="例如：0005.HK、VOO、AAPL" />
+                </div>
+                <div class="form-field">
+                  <label for="asset-stock-buy-date" class="field-label">買入日期</label>
+                  <input type="date" id="asset-stock-buy-date" class="text-input tabular" />
+                </div>
+                <div class="form-field">
+                  <label for="asset-stock-shares" class="field-label">持有股數</label>
+                  <input type="text" id="asset-stock-shares" class="text-input tabular" inputmode="decimal" autocomplete="off" placeholder="例如：2000 或 10.5" />
+                </div>
+                <div class="form-field">
+                  <label for="asset-stock-buy-price" class="field-label">買入價（每股）</label>
+                  <input type="text" id="asset-stock-buy-price" class="text-input tabular" inputmode="decimal" autocomplete="off" placeholder="例如：68.50" />
+                </div>
+                <div class="form-field">
+                  <label for="asset-stock-fees" class="field-label">買入手續費／雜費 <span class="optional-tag">選填</span></label>
+                  <input type="text" id="asset-stock-fees" class="text-input tabular" inputmode="decimal" autocomplete="off" placeholder="0.00" />
+                </div>
+                <div class="form-field">
+                  <label for="asset-stock-close-price" class="field-label">最新收市價（每股）</label>
+                  <input type="text" id="asset-stock-close-price" class="text-input tabular" inputmode="decimal" autocomplete="off" placeholder="例如：78.20" />
+                </div>
+                <div class="form-field">
+                  <label for="asset-stock-close-date" class="field-label">收市價日期</label>
+                  <input type="date" id="asset-stock-close-date" class="text-input tabular" />
+                </div>
+              </div>
+
+              <!-- Type-specific: Property -->
+              <div id="asset-fields-property" class="passive-form-grid" hidden>
+                <div class="form-field">
+                  <label for="asset-prop-buy-date" class="field-label">買入日期 <span class="optional-tag">選填</span></label>
+                  <input type="date" id="asset-prop-buy-date" class="text-input tabular" />
+                </div>
+                <div class="form-field">
+                  <label for="asset-prop-cost" class="field-label">買入總成本</label>
+                  <input type="text" id="asset-prop-cost" class="text-input tabular" inputmode="decimal" autocomplete="off" placeholder="例如：6800000" />
+                </div>
+                <div class="form-field">
+                  <label for="asset-prop-value" class="field-label">目前估算總值</label>
+                  <input type="text" id="asset-prop-value" class="text-input tabular" inputmode="decimal" autocomplete="off" placeholder="例如：7200000" />
+                </div>
+                <div class="form-field">
+                  <label for="asset-prop-mortgage" class="field-label">尚欠按揭（負債） <span class="optional-tag">選填</span></label>
+                  <input type="text" id="asset-prop-mortgage" class="text-input tabular" inputmode="decimal" autocomplete="off" placeholder="0.00" />
+                </div>
+              </div>
+
+              <!-- Type-specific: Other -->
+              <div id="asset-fields-other" class="passive-form-grid" hidden>
+                <div class="form-field">
+                  <label for="asset-other-category" class="field-label">其他資產類型</label>
+                  <select id="asset-other-category" class="select-input">
+                    <option value="vehicle">車輛</option>
+                    <option value="luxury">手錶／珠寶／貴重品</option>
+                    <option value="gold">黃金／貴金屬</option>
+                    <option value="mpf">強積金／退休金</option>
+                    <option value="insurance">保單現金價值</option>
+                    <option value="other">其他</option>
+                  </select>
+                </div>
+                <div class="form-field">
+                  <label for="asset-other-buy-date" class="field-label">購入日期 <span class="optional-tag">選填</span></label>
+                  <input type="date" id="asset-other-buy-date" class="text-input tabular" />
+                </div>
+                <div class="form-field">
+                  <label for="asset-other-cost" class="field-label">買入成本 <span class="optional-tag">選填</span></label>
+                  <input type="text" id="asset-other-cost" class="text-input tabular" inputmode="decimal" autocomplete="off" placeholder="0.00" />
+                </div>
+                <div class="form-field">
+                  <label for="asset-other-value" class="field-label">目前估算價值</label>
+                  <input type="text" id="asset-other-value" class="text-input tabular" inputmode="decimal" autocomplete="off" placeholder="0.00" />
+                </div>
+              </div>
+
+              <div class="form-field">
+                <label for="asset-note" class="field-label">備註 <span class="optional-tag">選填</span></label>
+                <input type="text" id="asset-note" class="text-input" maxlength="120" placeholder="例如：高息活期、長線收息股、自住物業估價來源..." />
+              </div>
+
+              <!-- Live Calculation Preview -->
+              <div id="asset-calc-preview" class="calc-preview-panel">
+                <div class="calc-preview-grid tabular">
+                  <div class="calc-metric">
+                    <span id="asset-calc-l1" class="calc-metric-label">估值</span>
+                    <strong id="asset-calc-v1" class="calc-metric-value">—</strong>
+                  </div>
+                  <div class="calc-metric">
+                    <span id="asset-calc-l2" class="calc-metric-label">成本</span>
+                    <strong id="asset-calc-v2" class="calc-metric-value">—</strong>
+                  </div>
+                  <div class="calc-metric">
+                    <span id="asset-calc-l3" class="calc-metric-label">盈虧／淨值</span>
+                    <strong id="asset-calc-v3" class="calc-metric-value">—</strong>
+                  </div>
+                  <div class="calc-metric">
+                    <span id="asset-calc-l4" class="calc-metric-label">回報率／備註</span>
+                    <strong id="asset-calc-v4" class="calc-metric-value">—</strong>
+                  </div>
+                </div>
+                <p id="asset-calc-hkd-hint" class="field-hint tabular" style="margin-top:6px;" hidden></p>
+              </div>
+
+              <p id="asset-form-error" class="form-error" role="alert" hidden></p>
+              <div class="passive-form-actions">
+                <button type="submit" id="asset-submit" class="btn-primary">儲存資產紀錄</button>
+              </div>
+            </form>
+          </section>
+
+          <!-- Filter Pills -->
+          <div class="panel asset-filter-bar">
+            <div class="filter-pills" role="group" aria-label="篩選資產類別">
+              <button type="button" class="filter-pill is-active" data-asset-filter="all">全部類別</button>
+              <button type="button" class="filter-pill" data-asset-filter="liquid">流動資金</button>
+              <button type="button" class="filter-pill" data-asset-filter="stock">股票</button>
+              <button type="button" class="filter-pill" data-asset-filter="property">房產</button>
+              <button type="button" class="filter-pill" data-asset-filter="other">其他資產</button>
+            </div>
+            <span class="subtle-note">股票可於表格或上方「更新每日收市價」批量更新收市價並自動計算盈虧</span>
+          </div>
+
+          <!-- Categorized Asset Sections -->
+          <div id="assets-sections-container" class="summary-stack"></div>
+        </div>
+      </section>
     </main>
 
     <footer class="app-footer">
@@ -1018,8 +1286,15 @@
         </div>
         <div class="action-block">
           <div>
+            <h3 class="action-title">匯出資產計算明細（CSV）</h3>
+            <p class="action-desc">包含流動資金、股票（買入與收市盈虧）、房產（按揭淨值）、其他資產及已同步定存。</p>
+          </div>
+          <button type="button" id="btn-export-assets-csv-modal" class="btn-secondary">匯出資產 CSV</button>
+        </div>
+        <div class="action-block">
+          <div>
             <h3 class="action-title">匯出完整備份（JSON）</h3>
-            <p class="action-desc">包含所有單次紀錄、固定收支規則、定期存款與提醒設定、自訂分類／對象及參考匯率。</p>
+            <p class="action-desc">包含所有單次紀錄、固定收支規則、定期存款、資產項目、提醒設定、自訂分類／對象及參考匯率。</p>
           </div>
           <button type="button" id="btn-export-json" class="btn-secondary">匯出 JSON</button>
         </div>
@@ -1099,6 +1374,36 @@
           <button type="button" id="btn-settle-and-renew" class="btn-secondary">確認並續期新定存</button>
           <button type="button" id="btn-settle-confirm" class="btn-primary">確認到期完成</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Batch Update Stock Closing Prices Modal -->
+  <div id="modal-batch-prices" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-batch-prices-title" hidden>
+    <div class="modal-card batch-modal-card">
+      <div class="modal-header">
+        <h2 id="modal-batch-prices-title" class="panel-title">批量更新每日收市價</h2>
+        <button type="button" class="icon-btn subtle" data-close-modal="modal-batch-prices" aria-label="關閉">✕</button>
+      </div>
+      <div class="modal-body stack-md">
+        <p class="modal-desc">本程式為純前端離線記帳工具，不會自動連接外部報價 API。你可以一次輸入或貼上每日收市價，系統會自動記錄歷史並更新單日及累計盈虧。</p>
+        <div class="form-field" style="margin-bottom:0;">
+          <label for="batch-price-date" class="field-label">收市價日期</label>
+          <input type="date" id="batch-price-date" class="text-input compact tabular" style="max-width:200px;" />
+        </div>
+        <div class="batch-paste-box">
+          <label for="batch-price-paste" class="field-label">快速貼上報價（每行一隻，支援空格／逗號／冒號分隔）</label>
+          <textarea id="batch-price-paste" class="text-input batch-textarea tabular" rows="3" placeholder="0005.HK 78.50&#10;0700.HK, 420.2&#10;VOO: 545.10"></textarea>
+          <div style="display:flex;justify-content:flex-end;margin-top:6px;">
+            <button type="button" id="btn-apply-paste-prices" class="btn-secondary compact-btn">套用貼上價格</button>
+          </div>
+        </div>
+        <div id="batch-price-list" class="passive-table-wrap"></div>
+        <p id="batch-price-error" class="form-error" role="alert" hidden></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn-secondary" data-close-modal="modal-batch-prices">取消</button>
+        <button type="button" id="btn-save-batch-prices" class="btn-primary">儲存全部收市價</button>
       </div>
     </div>
   </div>
