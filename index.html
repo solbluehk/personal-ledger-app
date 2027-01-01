@@ -991,6 +991,14 @@
               <!-- Type-specific: Property -->
               <div id="asset-fields-property" class="passive-form-grid" hidden>
                 <div class="form-field">
+                  <span class="field-label">物業用途</span>
+                  <div class="prop-usage-toggle" role="radiogroup" aria-label="物業用途">
+                    <button type="button" id="prop-usage-self" class="prop-usage-btn is-active" data-prop-usage="self_use" aria-pressed="true">自住</button>
+                    <button type="button" id="prop-usage-rental" class="prop-usage-btn" data-prop-usage="rental" aria-pressed="false">出租</button>
+                  </div>
+                  <p class="field-hint" style="margin-top:4px;">儲存後可於列表點擊「收支管理」自訂租金、按揭月供、管理費、差餉等收支項目。</p>
+                </div>
+                <div class="form-field">
                   <label for="asset-prop-buy-date" class="field-label">買入日期 <span class="optional-tag">選填</span></label>
                   <input type="date" id="asset-prop-buy-date" class="text-input tabular" />
                 </div>
@@ -1461,6 +1469,84 @@
       <div class="modal-footer">
         <button type="button" class="btn-secondary" data-close-modal="modal-update-valuation">取消</button>
         <button type="button" id="btn-save-valuation" class="btn-primary">儲存新估值</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Manage Property Cashflows Modal -->
+  <div id="modal-property-cashflows" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="prop-cf-modal-title" hidden>
+    <div class="modal-card prop-cf-modal-card">
+      <div class="modal-header">
+        <h2 id="prop-cf-modal-title" class="panel-title">管理房產收支</h2>
+        <button type="button" class="icon-btn subtle" data-close-modal="modal-property-cashflows" aria-label="關閉">✕</button>
+      </div>
+      <div class="modal-body stack-md">
+        <div class="prop-cf-topbar">
+          <p id="prop-cf-subtitle" class="modal-desc tabular" style="margin:0;"></p>
+          <div class="prop-usage-toggle compact" role="radiogroup" aria-label="切換物業用途">
+            <button type="button" id="modal-usage-self" class="prop-usage-btn is-active" data-modal-usage="self_use" aria-pressed="true">自住</button>
+            <button type="button" id="modal-usage-rental" class="prop-usage-btn" data-modal-usage="rental" aria-pressed="false">出租</button>
+          </div>
+        </div>
+
+        <div id="prop-cf-summary" class="settle-summary-box tabular"></div>
+
+        <div>
+          <span class="field-label" style="display:block;margin-bottom:6px;">快速加入常見項目</span>
+          <div class="preset-row">
+            <button type="button" class="preset-chip" data-prop-cf-preset="income:monthly:租金收入">+ 租金收入（月）</button>
+            <button type="button" class="preset-chip" data-prop-cf-preset="income:monthly:車位租金">+ 車位租金（月）</button>
+            <button type="button" class="preset-chip" data-prop-cf-preset="expense:monthly:按揭月供">- 按揭月供（月）</button>
+            <button type="button" class="preset-chip" data-prop-cf-preset="expense:monthly:管理費">- 管理費（月）</button>
+            <button type="button" class="preset-chip" data-prop-cf-preset="expense:quarterly:差餉／地租">- 差餉／地租（季）</button>
+            <button type="button" class="preset-chip" data-prop-cf-preset="expense:yearly:火險／家居保">- 火險／家居保（年）</button>
+            <button type="button" class="preset-chip" data-prop-cf-preset="expense:yearly:物業稅">- 物業稅（年）</button>
+            <button type="button" class="preset-chip" data-prop-cf-preset="expense:one_off:維修保養">- 維修保養（一次性）</button>
+          </div>
+        </div>
+
+        <form id="prop-cf-form" class="batch-paste-box stack-md" novalidate>
+          <div class="prop-cf-form-grid">
+            <div class="form-field" style="margin-bottom:0;">
+              <label for="prop-cf-type" class="field-label">類型</label>
+              <select id="prop-cf-type" class="select-input compact">
+                <option value="expense">支出</option>
+                <option value="income">收入</option>
+              </select>
+            </div>
+            <div class="form-field" style="margin-bottom:0;">
+              <label for="prop-cf-name" class="field-label">項目名稱</label>
+              <input type="text" id="prop-cf-name" class="text-input compact" maxlength="40" placeholder="例如：租金收入、按揭月供" required />
+            </div>
+            <div class="form-field" style="margin-bottom:0;">
+              <label for="prop-cf-freq" class="field-label">頻率</label>
+              <select id="prop-cf-freq" class="select-input compact">
+                <option value="monthly">每月</option>
+                <option value="quarterly">每季</option>
+                <option value="yearly">每年</option>
+                <option value="one_off">一次性</option>
+              </select>
+            </div>
+            <div class="form-field" style="margin-bottom:0;">
+              <label for="prop-cf-amount" class="field-label">金額</label>
+              <input type="text" id="prop-cf-amount" class="text-input compact tabular" inputmode="decimal" autocomplete="off" placeholder="0.00" required />
+            </div>
+          </div>
+          <div class="form-field" style="margin-bottom:0;">
+            <label for="prop-cf-note" class="field-label">備註 <span class="optional-tag">選填</span></label>
+            <input type="text" id="prop-cf-note" class="text-input compact" maxlength="80" placeholder="例如：自動轉帳、租約至 2028 年..." />
+          </div>
+          <p id="prop-cf-error" class="form-error" role="alert" hidden></p>
+          <div style="display:flex;justify-content:flex-end;gap:8px;">
+            <button type="button" id="btn-prop-cf-cancel" class="btn-secondary compact-btn" hidden>取消編輯</button>
+            <button type="submit" id="btn-prop-cf-save" class="btn-primary compact-btn">+ 加入項目</button>
+          </div>
+        </form>
+
+        <div id="prop-cf-list" class="prop-cf-list"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn-primary" data-close-modal="modal-property-cashflows">完成關閉</button>
       </div>
     </div>
   </div>

@@ -115,6 +115,18 @@
     includeActiveDeposits: true,
   };
 
+  const PROPERTY_USAGES = [
+    { id: 'self_use', name: '自住' },
+    { id: 'rental', name: '出租' },
+  ];
+
+  const PROPERTY_CF_FREQUENCIES = [
+    { id: 'monthly', name: '每月' },
+    { id: 'quarterly', name: '每季' },
+    { id: 'yearly', name: '每年' },
+    { id: 'one_off', name: '一次性' },
+  ];
+
   // =========================================================
   // Pure Date, Money & Recurrence Helpers (Node-testable)
   // =========================================================
@@ -1058,6 +1070,95 @@
       .slice(-60);
   }
 
+  function getPropertyUsageName(usageId) {
+    return usageId === 'rental' ? '出租' : '自住';
+  }
+
+  function getPropCfFreqName(freqId) {
+    const found = PROPERTY_CF_FREQUENCIES.find((f) => f.id === freqId);
+    return found ? found.name : '每月';
+  }
+
+  function normalizePropertyCashflows(rawList) {
+    if (!Array.isArray(rawList)) return [];
+    const validFreqs = PROPERTY_CF_FREQUENCIES.map((f) => f.id);
+    const out = [];
+    for (let i = 0; i < rawList.length; i++) {
+      const it = rawList[i];
+      if (!it || typeof it !== 'object') continue;
+      if (it.type !== 'income' && it.type !== 'expense') continue;
+      const name = typeof it.name === 'string' ? it.name.trim().slice(0, 40) : '';
+      const amountCents = Number(it.amountCents);
+      if (!name || !Number.isSafeInteger(amountCents) || amountCents <= 0) continue;
+      const frequency = validFreqs.includes(it.frequency) ? it.frequency : 'monthly';
+      out.push({
+        id: typeof it.id === 'string' && it.id ? it.id : `pcf_${Date.now()}_${i}`,
+        type: it.type,
+        name,
+        amountCents,
+        frequency,
+        note: typeof it.note === 'string' ? it.note.slice(0, 80) : '',
+        linkedRuleId: typeof it.linkedRuleId === 'string' && it.linkedRuleId ? it.linkedRuleId : null,
+      });
+    }
+    return out;
+  }
+
+  function calculatePropertyCashflows(asset) {
+    const items = normalizePropertyCashflows(asset && asset.propertyCashflows);
+    let monthlyIncomeCents = 0;
+    let monthlyExpenseCents = 0;
+    let annualIncomeCents = 0;
+    let annualExpenseCents = 0;
+    let oneOffIncomeCents = 0;
+    let oneOffExpenseCents = 0;
+
+    for (const cf of items) {
+      if (cf.frequency === 'one_off') {
+        if (cf.type === 'income') oneOffIncomeCents += cf.amountCents;
+        else oneOffExpenseCents += cf.amountCents;
+        continue;
+      }
+      const multAnnual = cf.frequency === 'monthly' ? 12 : cf.frequency === 'quarterly' ? 4 : 1;
+      const monthlyEq =
+        cf.frequency === 'monthly'
+          ? cf.amountCents
+          : cf.frequency === 'quarterly'
+          ? Math.round(cf.amountCents / 3)
+          : Math.round(cf.amountCents / 12);
+      if (cf.type === 'income') {
+        annualIncomeCents += cf.amountCents * multAnnual;
+        monthlyIncomeCents += monthlyEq;
+      } else {
+        annualExpenseCents += cf.amountCents * multAnnual;
+        monthlyExpenseCents += monthlyEq;
+      }
+    }
+
+    const monthlyNetCents = monthlyIncomeCents - monthlyExpenseCents;
+    const annualNetCents = annualIncomeCents - annualExpenseCents;
+    const currentValueCents = Number(asset && asset.currentValueCents) || 0;
+    const costCents = Number(asset && asset.costCents) || 0;
+    const grossYieldPct = currentValueCents > 0 && annualIncomeCents > 0 ? (annualIncomeCents / currentValueCents) * 100 : null;
+    const netYieldPct = currentValueCents > 0 && annualIncomeCents > 0 ? (annualNetCents / currentValueCents) * 100 : null;
+    const costYieldPct = costCents > 0 && annualIncomeCents > 0 ? (annualIncomeCents / costCents) * 100 : null;
+
+    return {
+      itemCount: items.length,
+      monthlyIncomeCents,
+      monthlyExpenseCents,
+      monthlyNetCents,
+      annualIncomeCents,
+      annualExpenseCents,
+      annualNetCents,
+      oneOffIncomeCents,
+      oneOffExpenseCents,
+      grossYieldPct,
+      netYieldPct,
+      costYieldPct,
+    };
+  }
+
   function calculateAssetMetrics(asset) {
     if (!asset || typeof asset !== 'object') {
       return { grossValueCents: 0, liabilityCents: 0, netValueCents: 0, costCents: 0, pnlCents: null, pnlPct: null, hasCostBasis: false };
@@ -1135,6 +1236,7 @@
         prevValuationDate,
         valuationChangeCents,
         valuationChangePct,
+        cashflows: calculatePropertyCashflows(asset),
       };
     }
     // other
@@ -1447,6 +1549,8 @@
           valuationDate,
           valuationSource,
           valuationHistory,
+          propertyUsage: item.propertyUsage === 'rental' ? 'rental' : 'self_use',
+          propertyCashflows: normalizePropertyCashflows(item.propertyCashflows),
         },
       };
     }
@@ -1501,7 +1605,10 @@
         valueStr = String(a.closePrice);
         closeDate = a.closePriceDate || '';
       } else if (a.assetType === 'property') {
-        detail = a.valuationSource || '房地產';
+        const usageName = getPropertyUsageName(a.propertyUsage);
+        const cf = m.cashflows;
+        const cfPart = cf && cf.itemCount > 0 ? `月淨 ${cf.monthlyNetCents >= 0 ? '+' : '-'}${(Math.abs(cf.monthlyNetCents) / 100).toFixed(2)}` : '';
+        detail = [usageName, a.valuationSource || '房地產', cfPart].filter(Boolean).join(' · ');
         buyDate = a.buyDate || '';
         costStr = (a.costCents / 100).toFixed(2);
         valueStr = (a.currentValueCents / 100).toFixed(2);
@@ -1955,6 +2062,12 @@
           { date: addDays(anchorDateStr, -90), valueCents: 705000000, source: '匯豐估價' },
           { date: anchorDateStr, valueCents: 720000000, source: '匯豐估價' },
         ],
+        propertyUsage: 'self_use',
+        propertyCashflows: [
+          { id: `demo_pcf_${now}_0`, type: 'expense', name: '按揭月供', amountCents: 1480000, frequency: 'monthly', note: '', linkedRuleId: null },
+          { id: `demo_pcf_${now}_1`, type: 'expense', name: '屋苑管理費', amountCents: 215000, frequency: 'monthly', note: '', linkedRuleId: null },
+          { id: `demo_pcf_${now}_2`, type: 'expense', name: '差餉及地租', amountCents: 180000, frequency: 'quarterly', note: '', linkedRuleId: null },
+        ],
         note: '銀行網上估價參考',
       },
       {
@@ -2092,6 +2205,9 @@
       calculateAssetMetrics,
       applyStockClosePriceUpdate,
       applyPropertyValuationUpdate,
+      PROPERTY_USAGES,
+      PROPERTY_CF_FREQUENCIES,
+      calculatePropertyCashflows,
       parseBulkStockQuotesText,
       aggregateAssets,
       generateAssetsCsv,
@@ -2187,6 +2303,9 @@
     editingAssetId: null,
     confirmDeleteAssetId: null,
     pendingValuationAssetId: null,
+    formPropUsage: 'self_use',
+    pendingPropCfAssetId: null,
+    editingPropCfItemId: null,
   };
 
   let toastTimer = null;
@@ -4215,6 +4334,8 @@
     document.getElementById('asset-prop-cost').value = '';
     document.getElementById('asset-prop-value').value = '';
     document.getElementById('asset-prop-mortgage').value = '0';
+    ui.formPropUsage = 'self_use';
+    renderPropUsagePills();
     document.getElementById('asset-prop-val-date').value = todayStr;
     document.getElementById('asset-prop-val-source').value = '';
 
@@ -4273,6 +4394,8 @@
       document.getElementById('asset-prop-cost').value = (asset.costCents / 100).toFixed(2);
       document.getElementById('asset-prop-value').value = (asset.currentValueCents / 100).toFixed(2);
       document.getElementById('asset-prop-mortgage').value = ((asset.mortgageCents || 0) / 100).toFixed(2);
+      ui.formPropUsage = asset.propertyUsage === 'rental' ? 'rental' : 'self_use';
+      renderPropUsagePills();
       document.getElementById('asset-prop-val-date').value = asset.valuationDate || todayStr;
       document.getElementById('asset-prop-val-source').value = asset.valuationSource || '';
     } else {
@@ -4367,6 +4490,8 @@
         valuationDate: existing && existing.assetType === 'property' ? (existing.valuationDate || '') : valuationDate,
         valuationSource: existing && existing.assetType === 'property' ? (existing.valuationSource || '') : valuationSource,
         valuationHistory: existing && existing.assetType === 'property' ? existing.valuationHistory : [],
+        propertyUsage: ui.formPropUsage === 'rental' ? 'rental' : 'self_use',
+        propertyCashflows: existing && existing.assetType === 'property' ? normalizePropertyCashflows(existing.propertyCashflows) : [],
       };
       payload = valuationDate
         ? applyPropertyValuationUpdate(baseProp, currentValueCents, valuationDate, valuationSource, mortgageCents)
@@ -4521,6 +4646,264 @@
     showToast(`已更新 ${updates.length} 隻股票於 ${dateVal} 的收市價`);
   }
 
+  function renderPropUsagePills() {
+    const selfBtn = document.getElementById('prop-usage-self');
+    const rentBtn = document.getElementById('prop-usage-rental');
+    if (selfBtn && rentBtn) {
+      selfBtn.classList.toggle('is-active', ui.formPropUsage === 'self_use');
+      selfBtn.setAttribute('aria-pressed', String(ui.formPropUsage === 'self_use'));
+      rentBtn.classList.toggle('is-active', ui.formPropUsage === 'rental');
+      rentBtn.setAttribute('aria-pressed', String(ui.formPropUsage === 'rental'));
+    }
+  }
+
+  function resetPropCfForm() {
+    ui.editingPropCfItemId = null;
+    document.getElementById('prop-cf-type').value = 'expense';
+    document.getElementById('prop-cf-name').value = '';
+    document.getElementById('prop-cf-freq').value = 'monthly';
+    document.getElementById('prop-cf-amount').value = '';
+    document.getElementById('prop-cf-note').value = '';
+    document.getElementById('prop-cf-error').hidden = true;
+    document.getElementById('btn-prop-cf-save').textContent = '+ 加入項目';
+    document.getElementById('btn-prop-cf-cancel').hidden = true;
+  }
+
+  function openPropertyCashflowsModal(assetId) {
+    const prop = (state.assets || []).find((a) => a.id === assetId && a.assetType === 'property');
+    if (!prop) return;
+    ui.pendingPropCfAssetId = prop.id;
+    resetPropCfForm();
+    renderPropertyCashflowsModal();
+    openModal('modal-property-cashflows');
+  }
+
+  function switchPropertyUsageInModal(usage) {
+    const prop = (state.assets || []).find((a) => a.id === ui.pendingPropCfAssetId && a.assetType === 'property');
+    if (!prop) return;
+    prop.propertyUsage = usage === 'rental' ? 'rental' : 'self_use';
+    prop.updatedAt = Date.now();
+    saveState();
+    renderPropertyCashflowsModal();
+    renderAssetsView();
+    showToast(`已將「${prop.name}」用途設為「${getPropertyUsageName(prop.propertyUsage)}」`);
+  }
+
+  function renderPropertyCashflowsModal() {
+    const prop = (state.assets || []).find((a) => a.id === ui.pendingPropCfAssetId && a.assetType === 'property');
+    if (!prop) return;
+    const usage = prop.propertyUsage === 'rental' ? 'rental' : 'self_use';
+    document.getElementById('prop-cf-modal-title').textContent = `管理房產收支 · ${prop.name}`;
+    document.getElementById('prop-cf-subtitle').textContent = `貨幣：${prop.currency}｜估算總值：${formatMoney(prop.currentValueCents, prop.currency)}`;
+
+    const mSelf = document.getElementById('modal-usage-self');
+    const mRent = document.getElementById('modal-usage-rental');
+    if (mSelf && mRent) {
+      mSelf.classList.toggle('is-active', usage === 'self_use');
+      mSelf.setAttribute('aria-pressed', String(usage === 'self_use'));
+      mRent.classList.toggle('is-active', usage === 'rental');
+      mRent.setAttribute('aria-pressed', String(usage === 'rental'));
+    }
+
+    const cf = calculatePropertyCashflows(prop);
+    const sumBox = document.getElementById('prop-cf-summary');
+    sumBox.textContent = '';
+    const line1 = createEl('div', '');
+    line1.textContent = `月均固定收入：${formatMoney(cf.monthlyIncomeCents, prop.currency)}｜月均固定支出：${formatMoney(cf.monthlyExpenseCents, prop.currency)}`;
+    sumBox.appendChild(line1);
+    const line2 = createEl('div', '');
+    line2.appendChild(document.createTextNode('月淨現金流：'));
+    line2.appendChild(createEl('strong', getPnlClass(cf.monthlyNetCents), formatMoney(cf.monthlyNetCents, prop.currency, { signed: true })));
+    line2.appendChild(document.createTextNode('｜年淨現金流：'));
+    line2.appendChild(createEl('strong', getPnlClass(cf.annualNetCents), formatMoney(cf.annualNetCents, prop.currency, { signed: true })));
+    sumBox.appendChild(line2);
+    if (cf.grossYieldPct !== null) {
+      sumBox.appendChild(
+        createEl(
+          'div',
+          '',
+          `毛租金回報率：${cf.grossYieldPct.toFixed(2)}%｜淨租金回報率：${cf.netYieldPct.toFixed(2)}%${cf.costYieldPct !== null ? `｜按成本毛回報：${cf.costYieldPct.toFixed(2)}%` : ''}`
+        )
+      );
+    }
+    if (cf.oneOffIncomeCents > 0 || cf.oneOffExpenseCents > 0) {
+      sumBox.appendChild(
+        createEl(
+          'div',
+          'val-history-meta',
+          `一次性紀錄（不計入月均）：收入 ${formatMoney(cf.oneOffIncomeCents, prop.currency)} · 支出 ${formatMoney(cf.oneOffExpenseCents, prop.currency)}`
+        )
+      );
+    }
+
+    const listEl = document.getElementById('prop-cf-list');
+    listEl.textContent = '';
+    const items = normalizePropertyCashflows(prop.propertyCashflows);
+    if (items.length === 0) {
+      listEl.appendChild(createEl('p', 'subtle-note', '暫未新增此房產的自訂收支項目，可點擊上方快速範本或直接填寫表單新增。'));
+      return;
+    }
+
+    for (const item of items) {
+      const row = createEl('div', 'prop-cf-row');
+      const left = createEl('div', 'prop-cf-left');
+      const top = createEl('div', 'deposit-inst-top');
+      top.appendChild(createEl('span', `tx-cat-badge ${item.type}`, item.type === 'income' ? '收入' : '支出'));
+      top.appendChild(createEl('strong', '', item.name));
+      top.appendChild(createEl('span', 'tag-remind', getPropCfFreqName(item.frequency)));
+      left.appendChild(top);
+      const subParts = [];
+      if (item.frequency === 'quarterly') subParts.push(`月均 ≈ ${formatMoney(Math.round(item.amountCents / 3), prop.currency)}`);
+      else if (item.frequency === 'yearly') subParts.push(`月均 ≈ ${formatMoney(Math.round(item.amountCents / 12), prop.currency)}`);
+      if (item.note) subParts.push(item.note);
+      if (subParts.length > 0) left.appendChild(createEl('span', 'deposit-note-sub tabular', subParts.join(' · ')));
+
+      const right = createEl('div', 'prop-cf-right');
+      const signedCents = item.type === 'income' ? item.amountCents : -item.amountCents;
+      right.appendChild(createEl('strong', `tabular ${item.type === 'income' ? 'pnl-up' : 'pnl-down'}`, formatMoney(signedCents, prop.currency, { signed: true })));
+
+      if (item.frequency !== 'one_off') {
+        const ruleExists = Boolean(item.linkedRuleId && state.recurringRules.some((r) => r.id === item.linkedRuleId));
+        const syncBtn = createEl('button', `row-btn${ruleExists ? ' is-synced' : ''}`, ruleExists ? '已同步' : '同步固定收支');
+        syncBtn.type = 'button';
+        syncBtn.disabled = ruleExists;
+        syncBtn.title = ruleExists ? '已建立對應的固定收支規則' : '將此項目建立為每月／每季／每年固定收支排程';
+        syncBtn.addEventListener('click', () => syncPropCfToRecurring(item.id));
+        right.appendChild(syncBtn);
+      }
+
+      const eBtn = createEl('button', 'row-btn', '編輯');
+      eBtn.type = 'button';
+      eBtn.addEventListener('click', () => startEditPropCfItem(item.id));
+      const dBtn = createEl('button', 'row-btn danger', '刪除');
+      dBtn.type = 'button';
+      dBtn.addEventListener('click', () => deletePropCfItem(item.id));
+      right.appendChild(eBtn);
+      right.appendChild(dBtn);
+
+      row.appendChild(left);
+      row.appendChild(right);
+      listEl.appendChild(row);
+    }
+  }
+
+  function handlePropCfSubmit(e) {
+    e.preventDefault();
+    const errEl = document.getElementById('prop-cf-error');
+    errEl.hidden = true;
+    const prop = (state.assets || []).find((a) => a.id === ui.pendingPropCfAssetId && a.assetType === 'property');
+    if (!prop) return;
+
+    const type = document.getElementById('prop-cf-type').value === 'income' ? 'income' : 'expense';
+    const name = document.getElementById('prop-cf-name').value.trim().slice(0, 40);
+    if (!name) { errEl.textContent = '請輸入項目名稱。'; errEl.hidden = false; return; }
+    const freq = document.getElementById('prop-cf-freq').value || 'monthly';
+    const amountCents = parseAmountToCents(document.getElementById('prop-cf-amount').value);
+    if (!amountCents) { errEl.textContent = '請輸入大於 0 的有效金額（最多兩位小數）。'; errEl.hidden = false; return; }
+    const note = document.getElementById('prop-cf-note').value.trim().slice(0, 80);
+
+    if (!Array.isArray(prop.propertyCashflows)) prop.propertyCashflows = [];
+    if (ui.editingPropCfItemId) {
+      const idx = prop.propertyCashflows.findIndex((x) => x.id === ui.editingPropCfItemId);
+      if (idx !== -1) {
+        prop.propertyCashflows[idx] = { ...prop.propertyCashflows[idx], type, name, frequency: freq, amountCents, note };
+      }
+      showToast(`已更新「${name}」`);
+    } else {
+      prop.propertyCashflows.push({
+        id: `pcf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        type,
+        name,
+        frequency: freq,
+        amountCents,
+        note,
+        linkedRuleId: null,
+      });
+      showToast(`已加入房產${type === 'income' ? '收入' : '支出'}「${name}」`);
+    }
+
+    prop.updatedAt = Date.now();
+    resetPropCfForm();
+    saveState();
+    renderPropertyCashflowsModal();
+    renderAssetsView();
+  }
+
+  function startEditPropCfItem(itemId) {
+    const prop = (state.assets || []).find((a) => a.id === ui.pendingPropCfAssetId && a.assetType === 'property');
+    if (!prop) return;
+    const item = normalizePropertyCashflows(prop.propertyCashflows).find((x) => x.id === itemId);
+    if (!item) return;
+    ui.editingPropCfItemId = item.id;
+    document.getElementById('prop-cf-type').value = item.type;
+    document.getElementById('prop-cf-name').value = item.name;
+    document.getElementById('prop-cf-freq').value = item.frequency;
+    document.getElementById('prop-cf-amount').value = (item.amountCents / 100).toFixed(2);
+    document.getElementById('prop-cf-note').value = item.note || '';
+    document.getElementById('prop-cf-error').hidden = true;
+    document.getElementById('btn-prop-cf-save').textContent = '更新項目';
+    document.getElementById('btn-prop-cf-cancel').hidden = false;
+    document.getElementById('prop-cf-name').focus();
+  }
+
+  function deletePropCfItem(itemId) {
+    const prop = (state.assets || []).find((a) => a.id === ui.pendingPropCfAssetId && a.assetType === 'property');
+    if (!prop) return;
+    prop.propertyCashflows = normalizePropertyCashflows(prop.propertyCashflows).filter((x) => x.id !== itemId);
+    prop.updatedAt = Date.now();
+    if (ui.editingPropCfItemId === itemId) resetPropCfForm();
+    saveState();
+    renderPropertyCashflowsModal();
+    renderAssetsView();
+    showToast('已刪除房產收支項目');
+  }
+
+  function syncPropCfToRecurring(itemId) {
+    const prop = (state.assets || []).find((a) => a.id === ui.pendingPropCfAssetId && a.assetType === 'property');
+    if (!prop) return;
+    const list = normalizePropertyCashflows(prop.propertyCashflows);
+    const idx = list.findIndex((x) => x.id === itemId);
+    if (idx === -1) return;
+    const cf = list[idx];
+    if (cf.frequency === 'one_off') return;
+    if (cf.linkedRuleId && state.recurringRules.some((r) => r.id === cf.linkedRuleId)) {
+      showToast('此項目已同步至「固定收支」');
+      return;
+    }
+
+    const ruleId = `rec_prop_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const recObj =
+      cf.frequency === 'monthly'
+        ? { frequency: 'monthly', interval: 1, intervalUnit: 'month', monthDays: [], endType: 'never', endDate: null, maxCount: null }
+        : cf.frequency === 'quarterly'
+        ? { frequency: 'interval', interval: 3, intervalUnit: 'month', monthDays: [], endType: 'never', endDate: null, maxCount: null }
+        : { frequency: 'yearly', interval: 1, intervalUnit: 'year', monthDays: [], endType: 'never', endDate: null, maxCount: null };
+
+    state.recurringRules.push({
+      id: ruleId,
+      type: cf.type,
+      currency: prop.currency,
+      amountCents: cf.amountCents,
+      isVariableAmount: false,
+      excludeFromTotals: false,
+      categoryId: cf.type === 'income' ? 'rent' : 'housing',
+      personId: prop.personId || '',
+      note: `${prop.name} - ${cf.name}`,
+      startDate: todayStr,
+      recurrence: recObj,
+      excludedDates: [],
+      occurrences: {},
+      createdAt: Date.now(),
+    });
+    list[idx] = { ...cf, linkedRuleId: ruleId };
+    prop.propertyCashflows = list;
+    prop.updatedAt = Date.now();
+    saveState();
+    renderPropertyCashflowsModal();
+    renderCurrentView();
+    showToast(`已同步「${cf.name}」至固定收支`);
+  }
+
   function openUpdateValuationModal(assetId) {
     const asset = (state.assets || []).find((a) => a.id === assetId && a.assetType === 'property');
     if (!asset) return;
@@ -4655,7 +5038,11 @@
       const vBtn = createEl('button', 'fill-bill-btn', '更新估值');
       vBtn.type = 'button';
       vBtn.addEventListener('click', () => openUpdateValuationModal(asset.id));
+      const cfBtn = createEl('button', 'row-btn', '收支管理');
+      cfBtn.type = 'button';
+      cfBtn.addEventListener('click', () => openPropertyCashflowsModal(asset.id));
       wrap.appendChild(vBtn);
+      wrap.appendChild(cfBtn);
     }
     const eBtn = createEl('button', 'row-btn', '編輯');
     eBtn.type = 'button';
@@ -4935,13 +5322,15 @@
           renderAssetSectionCard(
             '房產（成本／估算總值／按揭淨值）',
             agg.propertyNetHkdCents,
-            [['物業名稱', false], ['買入成本', true], ['估算總值 / 估值日期', true], ['尚欠按揭', true], ['物業淨值', true], ['帳面升跌', true], ['操作', true]],
+            [['物業名稱', false], ['買入成本', true], ['估算總值 / 估值日期', true], ['尚欠按揭', true], ['物業淨值', true], ['帳面升跌', true], ['房產收支（月均）', true], ['操作', true]],
             () => propAssets.map((a) => {
               const m = calculateAssetMetrics(a);
               const tr = document.createElement('tr');
               const tdN = document.createElement('td');
               const top = createEl('div', 'deposit-inst-top');
               top.appendChild(createEl('strong', '', a.name));
+              const isRental = a.propertyUsage === 'rental';
+              top.appendChild(createEl('span', `usage-badge ${isRental ? 'is-rental' : 'is-self'}`, getPropertyUsageName(a.propertyUsage)));
               const pn = getPersonName(a.personId);
               if (pn) top.appendChild(createEl('span', 'person-badge', pn));
               tdN.appendChild(top);
@@ -4969,6 +5358,22 @@
                 tdPnl.appendChild(createEl('div', `deposit-note-sub ${getPnlClass(m.pnlCents)}`, `${m.pnlPct >= 0 ? '+' : ''}${m.pnlPct.toFixed(2)}%`));
               }
               tr.appendChild(tdPnl);
+
+              const tdCf = createEl('td', 'num-col');
+              const cf = m.cashflows;
+              if (!cf || cf.itemCount === 0) {
+                tdCf.appendChild(createEl('span', 'pnl-flat', '未設定收支'));
+              } else {
+                tdCf.appendChild(createEl('div', getPnlClass(cf.monthlyNetCents), `月淨 ${formatMoney(cf.monthlyNetCents, a.currency, { signed: true })}`));
+                const cfParts = [];
+                if (cf.monthlyIncomeCents > 0) cfParts.push(`收 ${formatMoney(cf.monthlyIncomeCents, a.currency)}`);
+                if (cf.monthlyExpenseCents > 0) cfParts.push(`支 ${formatMoney(cf.monthlyExpenseCents, a.currency)}`);
+                if (cfParts.length > 0) tdCf.appendChild(createEl('div', 'deposit-note-sub', cfParts.join(' · ')));
+                if (cf.grossYieldPct !== null) {
+                  tdCf.appendChild(createEl('div', 'deposit-note-sub', `毛回報 ${cf.grossYieldPct.toFixed(2)}% · 淨 ${cf.netYieldPct.toFixed(2)}%`));
+                }
+              }
+              tr.appendChild(tdCf);
 
               const tdA = createEl('td', 'num-col');
               tdA.appendChild(renderAssetRowActions(a));
@@ -6032,6 +6437,26 @@
       if (el) el.addEventListener('input', renderValuationModalPreview);
     });
     document.getElementById('btn-save-valuation').addEventListener('click', savePropertyValuation);
+    document.querySelectorAll('[data-prop-usage]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        ui.formPropUsage = btn.dataset.propUsage;
+        renderPropUsagePills();
+      });
+    });
+    document.querySelectorAll('[data-modal-usage]').forEach((btn) => {
+      btn.addEventListener('click', () => switchPropertyUsageInModal(btn.dataset.modalUsage));
+    });
+    document.querySelectorAll('[data-prop-cf-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const [t, f, n] = btn.dataset.propCfPreset.split(':');
+        document.getElementById('prop-cf-type').value = t;
+        document.getElementById('prop-cf-freq').value = f;
+        document.getElementById('prop-cf-name').value = n;
+        document.getElementById('prop-cf-amount').focus();
+      });
+    });
+    document.getElementById('prop-cf-form').addEventListener('submit', handlePropCfSubmit);
+    document.getElementById('btn-prop-cf-cancel').addEventListener('click', resetPropCfForm);
 
     // Passive income tab controls
     document.getElementById('btn-toggle-passive-form').addEventListener('click', () => {
