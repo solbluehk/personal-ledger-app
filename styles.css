@@ -2224,6 +2224,426 @@ button {
   gap: 6px;
 }
 
+/* Tab Alert Dot */
+.tab-btn {
+  position: relative;
+}
+
+.tab-alert-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: var(--expense);
+  flex-shrink: 0;
+}
+
+/* Global Reminder Center */
+.reminder-center {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.reminder-strip {
+  width: 100%;
+  border: 1px solid var(--border-strong);
+  border-left-width: 4px;
+  background-color: var(--surface);
+  color: var(--ink);
+  border-radius: var(--radius-md);
+  padding: 10px 14px;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+  box-shadow: var(--shadow-sm);
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.reminder-strip:hover {
+  background-color: var(--surface-subtle);
+}
+
+.reminder-strip.is-bills {
+  border-color: var(--today-ring);
+  background-color: var(--today-soft);
+  color: var(--today-ring);
+}
+
+.reminder-strip.is-bills.is-urgent {
+  border-color: var(--expense);
+  background-color: var(--expense-soft);
+  color: var(--expense);
+}
+
+.reminder-strip.is-deposit {
+  border-color: var(--primary);
+  background-color: var(--primary-soft);
+  color: var(--primary);
+}
+
+.reminder-strip.is-deposit.is-urgent {
+  border-color: var(--today-ring);
+  background-color: var(--today-soft);
+  color: var(--today-ring);
+}
+
+.reminder-strip-main {
+  font-weight: 600;
+  min-width: 0;
+  flex: 1;
+}
+
+.reminder-strip-cta {
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Maturity Dot & Daily Banner */
+.dot-maturity {
+  background-color: var(--primary);
+}
+
+.cal-day.is-selected .dot-maturity {
+  background-color: #93c5fd;
+}
+
+.maturity-banner {
+  width: 100%;
+  border: 1px solid var(--primary);
+  background-color: var(--primary-soft);
+  color: var(--primary);
+  border-radius: var(--radius-md);
+  padding: 10px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  transition: opacity 0.15s ease;
+}
+
+.maturity-banner:hover {
+  opacity: 0.9;
+}
+
+/* Monthly Unpaid Expenses Reminder Controls & Summary */
+.bills-header-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bills-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 9px 12px;
+  margin-bottom: 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background-color: var(--surface-subtle);
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.bills-summary-counts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.bills-summary-total {
+  font-weight: 700;
+  color: var(--expense);
+}
+
+.urgency-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.urgency-pill.is-overdue,
+.urgency-pill.is-due-today {
+  background-color: var(--expense-soft);
+  color: var(--expense);
+  border: 1px solid var(--expense);
+}
+
+.urgency-pill.is-due-soon {
+  background-color: var(--today-soft);
+  color: var(--today-ring);
+  border: 1px solid var(--today-ring);
+}
+
+.urgency-pill.is-upcoming {
+  background-color: var(--surface-subtle);
+  color: var(--ink-muted);
+  border: 1px solid var(--border);
+}
+
+.urgency-pill.is-paid {
+  background-color: var(--income-soft);
+  color: var(--income);
+}
+
+/* Passive Income / Time Deposits */
+.maturity-alert-panel {
+  border-color: var(--today-ring);
+  background-color: var(--today-soft);
+}
+
+.maturity-alert-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.maturity-alert-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background-color: var(--surface);
+}
+
+.maturity-alert-info {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.maturity-alert-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.maturity-alert-meta {
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.passive-form-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.passive-span-2 {
+  grid-column: span 2;
+}
+
+.calc-preview-panel {
+  margin-top: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--primary);
+  background-color: var(--primary-soft);
+}
+
+.calc-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.calc-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.calc-metric-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.calc-metric-value {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.calc-metric-value.is-income {
+  color: var(--income);
+}
+
+.calc-formula-text {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--primary);
+}
+
+.passive-form-actions {
+  margin-top: 12px;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.passive-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.passive-table {
+  width: 100%;
+  border-collapse: collapse;
+  min-width: 820px;
+  font-size: 13px;
+}
+
+.passive-table th {
+  text-align: left;
+  padding: 9px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-secondary);
+  background-color: var(--surface-subtle);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border-strong);
+  white-space: nowrap;
+}
+
+.passive-table td {
+  padding: 10px 10px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+.passive-table tbody tr:hover {
+  background-color: var(--surface-subtle);
+}
+
+.passive-table tbody tr.is-settled {
+  opacity: 0.72;
+}
+
+.passive-table .num-col {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.deposit-inst-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 130px;
+}
+
+.deposit-inst-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.deposit-status-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: inline-block;
+}
+
+.deposit-status-dot.is-active,
+.deposit-status-dot.is-upcoming {
+  background-color: var(--income);
+}
+
+.deposit-status-dot.is-maturing_soon {
+  background-color: var(--today-ring);
+}
+
+.deposit-status-dot.is-due_today,
+.deposit-status-dot.is-matured_pending {
+  background-color: var(--expense);
+}
+
+.deposit-status-dot.is-settled {
+  background-color: var(--ink-muted);
+}
+
+.deposit-note-sub {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.deposit-progress-track {
+  width: 100%;
+  min-width: 72px;
+  height: 4px;
+  border-radius: 999px;
+  background-color: var(--border);
+  overflow: hidden;
+  margin-top: 4px;
+}
+
+.deposit-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background-color: var(--primary);
+}
+
+.deposit-progress-fill.is-urgent {
+  background-color: var(--today-ring);
+}
+
+.deposit-progress-fill.is-done {
+  background-color: var(--income);
+}
+
+.deposit-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.settle-summary-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background-color: var(--surface-subtle);
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--ink-secondary);
+}
+
+.settle-summary-box strong {
+  color: var(--ink);
+}
+
 /* Footer */
 .app-footer {
   max-width: 1240px;
@@ -2283,6 +2703,14 @@ button {
 
   .breakdown-grid {
     grid-template-columns: 1fr;
+  }
+
+  .passive-form-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .calc-preview-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .mobile-add-btn {
@@ -2390,6 +2818,21 @@ button {
 
   .fx-grid {
     grid-template-columns: 1fr;
+  }
+
+  .passive-form-grid,
+  .calc-preview-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .passive-span-2 {
+    grid-column: span 1;
+  }
+
+  .reminder-strip {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
   }
 
   .action-block,

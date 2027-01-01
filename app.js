@@ -30,6 +30,7 @@
     { id: 'salary', name: '薪金', group: '收入分類' },
     { id: 'remuneration', name: '酬勞', group: '收入分類' },
     { id: 'rent', name: '租金', group: '收入分類' },
+    { id: 'deposit_interest', name: '定期利息／被動收入', group: '收入分類' },
     { id: 'other_income', name: '其他', group: '收入分類' },
   ];
 
@@ -66,6 +67,18 @@
   const VALID_UNITS = ['day', 'week', 'month', 'year'];
   const VALID_END_TYPES = ['until_date', 'count', 'never'];
   const UNIT_LABELS = { day: '天', week: '週', month: '個月', year: '年' };
+
+  const PASSIVE_INCOME_TYPES = [
+    { id: 'time_deposit', name: '定期存款' },
+    { id: 'bond', name: '債券／票據' },
+    { id: 'dividend', name: '股息／基金' },
+    { id: 'other', name: '其他被動收入' },
+  ];
+
+  const DEFAULT_REMINDER_SETTINGS = {
+    billLeadDays: 7,
+    depositLeadDays: 14,
+  };
 
   // =========================================================
   // Pure Date, Money & Recurrence Helpers (Node-testable)
@@ -644,6 +657,304 @@
     };
   }
 
+  function parseRatePercent(raw) {
+    if (raw === null || raw === undefined) return null;
+    const cleaned = String(raw).trim().replace(/%$/, '').replace(/,/g, '').trim();
+    if (!/^\d+(\.\d{1,4})?$/.test(cleaned)) return null;
+    const val = Number(cleaned);
+    if (!Number.isFinite(val) || val < 0 || val > 100) return null;
+    return val;
+  }
+
+  function getPassiveTypeName(typeId) {
+    const found = PASSIVE_INCOME_TYPES.find((t) => t.id === typeId);
+    return found ? found.name : '定期存款';
+  }
+
+  function calculateDepositMetrics(dep, refDateStr = '') {
+    if (!dep || !parseLocalDate(dep.startDate) || !parseLocalDate(dep.endDate)) return { valid: false };
+    const days = diffCalendarDays(dep.endDate, dep.startDate);
+    if (days <= 0) return { valid: false };
+    const principalCents = Number(dep.principalCents);
+    const rate = Number(dep.annualRatePercent);
+    if (!Number.isSafeInteger(principalCents) || principalCents <= 0 || !Number.isFinite(rate) || rate < 0 || rate > 100) {
+      return { valid: false };
+    }
+    const basis = dep.dayCountBasis === 360 ? 360 : 365;
+    const interestCents = Math.round((principalCents * rate * days) / (100 * basis));
+    const maturityCents = principalCents + interestCents;
+
+    const out = { valid: true, days, basis, interestCents, maturityCents };
+    if (refDateStr && parseLocalDate(refDateStr)) {
+      const daysRemaining = diffCalendarDays(dep.endDate, refDateStr);
+      const elapsedDays = Math.min(days, Math.max(0, diffCalendarDays(refDateStr, dep.startDate)));
+      const progressPct = Math.round((elapsedDays / days) * 1000) / 10;
+      const accruedInterestCents = Math.round((principalCents * rate * elapsedDays) / (100 * basis));
+      out.daysRemaining = daysRemaining;
+      out.elapsedDays = elapsedDays;
+      out.progressPct = progressPct;
+      out.accruedInterestCents = accruedInterestCents;
+    }
+    return out;
+  }
+
+  function getDepositStatus(dep, refDateStr, defaultLeadDays = DEFAULT_REMINDER_SETTINGS.depositLeadDays) {
+    const leadDays =
+      Number.isInteger(dep.remindDaysBefore) && dep.remindDaysBefore >= 0
+        ? dep.remindDaysBefore
+        : defaultLeadDays;
+    const daysRemaining = diffCalendarDays(dep.endDate, refDateStr);
+    if (dep.settled) {
+      return { status: 'settled', label: '已到期完結', urgent: false, daysRemaining };
+    }
+    if (daysRemaining < 0) {
+      return { status: 'matured_pending', label: `已到期 ${Math.abs(daysRemaining)} 天`, urgent: true, daysRemaining };
+    }
+    if (daysRemaining === 0) {
+      return { status: 'due_today', label: '今日到期', urgent: true, daysRemaining: 0 };
+    }
+    if (daysRemaining <= leadDays) {
+      return { status: 'maturing_soon', label: `${daysRemaining} 天後到期`, urgent: true, daysRemaining };
+    }
+    if (dep.startDate > refDateStr) {
+      return { status: 'upcoming', label: '尚未起息', urgent: false, daysRemaining };
+    }
+    return { status: 'active', label: `進行中 · 餘 ${daysRemaining} 天`, urgent: false, daysRemaining };
+  }
+
+  function getMonthlyBillReminderSummary(stateObj, year, monthIndex, refDateStr, billLeadDays = DEFAULT_REMINDER_SETTINGS.billLeadDays) {
+    const mStart = formatLocalDate(new Date(year, monthIndex, 1));
+    const mEnd = formatLocalDate(new Date(year, monthIndex, daysInMonth(year, monthIndex)));
+    const allBills = [];
+    for (const rule of (stateObj && stateObj.recurringRules) || []) {
+      if (rule.type !== 'expense') continue;
+      for (const occ of expandRecurringRule(rule, mStart, mEnd)) {
+        const isPaid = !occ.isPendingAmount && Boolean(occ.paid);
+        const daysUntilDue = diffCalendarDays(occ.date, refDateStr);
+        let urgency = 'upcoming';
+        if (isPaid) urgency = 'paid';
+        else if (daysUntilDue < 0) urgency = 'overdue';
+        else if (daysUntilDue === 0) urgency = 'due_today';
+        else if (daysUntilDue <= billLeadDays) urgency = 'due_soon';
+        allBills.push({ ...occ, daysUntilDue, urgency, isPaid });
+      }
+    }
+    allBills.sort((a, b) => (a.date === b.date ? (a.note || '').localeCompare(b.note || '') : a.date.localeCompare(b.date)));
+
+    const unpaidBills = allBills.filter((b) => !b.isPaid);
+    const paidBills = allBills.filter((b) => b.isPaid);
+    const overdueCount = unpaidBills.filter((b) => b.urgency === 'overdue').length;
+    const dueTodayCount = unpaidBills.filter((b) => b.urgency === 'due_today').length;
+    const dueSoonCount = unpaidBills.filter((b) => b.urgency === 'due_soon').length;
+    const pendingAmountCount = unpaidBills.filter((b) => b.isPendingAmount).length;
+    const unpaidTotals = aggregateByCurrency(unpaidBills, (stateObj && stateObj.ratesToHKD) || DEFAULT_RATES_TO_HKD);
+
+    return {
+      allBills,
+      unpaidBills,
+      paidBills,
+      overdueCount,
+      dueTodayCount,
+      dueSoonCount,
+      pendingAmountCount,
+      unpaidTotals,
+    };
+  }
+
+  function getExpiringDepositsSummary(stateObj, refDateStr, defaultLeadDays = DEFAULT_REMINDER_SETTINGS.depositLeadDays) {
+    const list = (stateObj && stateObj.passiveIncomes) || [];
+    const items = [];
+    const urgentItems = [];
+    let maturedPendingCount = 0;
+    let dueTodayCount = 0;
+    let maturingSoonCount = 0;
+    let activeCount = 0;
+    let settledCount = 0;
+
+    for (const dep of list) {
+      const metrics = calculateDepositMetrics(dep, refDateStr);
+      const st = getDepositStatus(dep, refDateStr, defaultLeadDays);
+      const enriched = { dep, metrics, ...st };
+      items.push(enriched);
+      if (st.status === 'settled') settledCount += 1;
+      else activeCount += 1;
+
+      if (st.urgent) {
+        urgentItems.push(enriched);
+        if (st.status === 'matured_pending') maturedPendingCount += 1;
+        else if (st.status === 'due_today') dueTodayCount += 1;
+        else if (st.status === 'maturing_soon') maturingSoonCount += 1;
+      }
+    }
+
+    urgentItems.sort((a, b) => a.dep.endDate.localeCompare(b.dep.endDate));
+    return {
+      items,
+      urgentItems,
+      maturedPendingCount,
+      dueTodayCount,
+      maturingSoonCount,
+      activeCount,
+      settledCount,
+    };
+  }
+
+  function aggregatePassiveIncomes(passiveIncomes, ratesToHKD = DEFAULT_RATES_TO_HKD, refDateStr = '', defaultLeadDays = DEFAULT_REMINDER_SETTINGS.depositLeadDays) {
+    const principalMap = {};
+    const interestMap = {};
+    const maturityMap = {};
+    let principalHkdCents = 0;
+    let interestHkdCents = 0;
+    let maturityHkdCents = 0;
+    let settledInterestHkdCents = 0;
+    let activeCount = 0;
+    let nearestMaturity = null;
+    const activeCurrencies = new Set();
+
+    for (const dep of passiveIncomes || []) {
+      const metrics = calculateDepositMetrics(dep, refDateStr);
+      if (!metrics.valid) continue;
+      if (dep.settled) {
+        const actualInt = Number.isSafeInteger(dep.settledInterestCents) && dep.settledInterestCents >= 0
+          ? dep.settledInterestCents
+          : metrics.interestCents;
+        settledInterestHkdCents += toHkdCents(actualInt, dep.currency, ratesToHKD);
+        continue;
+      }
+      activeCount += 1;
+      const c = dep.currency;
+      activeCurrencies.add(c);
+      principalMap[c] = (principalMap[c] || 0) + dep.principalCents;
+      interestMap[c] = (interestMap[c] || 0) + metrics.interestCents;
+      maturityMap[c] = (maturityMap[c] || 0) + metrics.maturityCents;
+      principalHkdCents += toHkdCents(dep.principalCents, c, ratesToHKD);
+      interestHkdCents += toHkdCents(metrics.interestCents, c, ratesToHKD);
+      maturityHkdCents += toHkdCents(metrics.maturityCents, c, ratesToHKD);
+
+      if (!nearestMaturity || dep.endDate < nearestMaturity.dep.endDate) {
+        const st = refDateStr ? getDepositStatus(dep, refDateStr, defaultLeadDays) : null;
+        nearestMaturity = { dep, metrics, status: st };
+      }
+    }
+
+    const orderSort = (a, b) => {
+      const ia = CURRENCY_ORDER.indexOf(a);
+      const ib = CURRENCY_ORDER.indexOf(b);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    };
+    const toList = (map) =>
+      Object.keys(map)
+        .filter((c) => map[c] !== 0)
+        .sort(orderSort)
+        .map((currency) => ({ currency, cents: map[currency] }));
+
+    const allCurr = Array.from(activeCurrencies).sort(orderSort);
+    return {
+      principalByCurrency: toList(principalMap),
+      interestByCurrency: toList(interestMap),
+      maturityByCurrency: toList(maturityMap),
+      principalHkdCents,
+      interestHkdCents,
+      maturityHkdCents,
+      settledInterestHkdCents,
+      activeCount,
+      nearestMaturity,
+      activeCurrencies: allCurr,
+      isMultiCurrency: allCurr.length > 1 || (allCurr.length === 1 && allCurr[0] !== 'HKD'),
+    };
+  }
+
+  function generatePassiveCsv(passiveIncomes, ratesToHKD = DEFAULT_RATES_TO_HKD, personLookupFn = null, refDateStr = '', defaultLeadDays = DEFAULT_REMINDER_SETTINGS.depositLeadDays) {
+    const header = ['銀行／機構', '類型', '狀態', '開始日期', '結束日期', '存期(天)', '計息基準', '年利率(%)', '貨幣', '本金', '預計利息', '到期後金額', '到期前提醒(天)', '對象', '備註'];
+    const sorted = [...(passiveIncomes || [])].sort((a, b) => a.endDate.localeCompare(b.endDate));
+    const rows = [header.map(escapeCsvField).join(',')];
+
+    for (const dep of sorted) {
+      const m = calculateDepositMetrics(dep, refDateStr);
+      if (!m.valid) continue;
+      const st = refDateStr ? getDepositStatus(dep, refDateStr, defaultLeadDays).label : (dep.settled ? '已到期完結' : '進行中');
+      const pName = personLookupFn && dep.personId ? personLookupFn(dep.personId) : '';
+      rows.push(
+        [
+          dep.institution,
+          getPassiveTypeName(dep.passiveType),
+          st,
+          dep.startDate,
+          dep.endDate,
+          String(m.days),
+          String(m.basis),
+          String(dep.annualRatePercent),
+          dep.currency,
+          (dep.principalCents / 100).toFixed(2),
+          (m.interestCents / 100).toFixed(2),
+          (m.maturityCents / 100).toFixed(2),
+          String(dep.remindDaysBefore ?? defaultLeadDays),
+          pName,
+          dep.note || '',
+        ]
+          .map(escapeCsvField)
+          .join(',')
+      );
+    }
+    return '\uFEFF' + rows.join('\r\n');
+  }
+
+  function validatePassiveIncomeObj(item, index) {
+    if (!item || typeof item !== 'object') return { valid: false, error: `第 ${index + 1} 筆定存／被動收入格式無效。` };
+    const validTypes = PASSIVE_INCOME_TYPES.map((t) => t.id);
+    const passiveType = validTypes.includes(item.passiveType) ? item.passiveType : 'time_deposit';
+    const institution = typeof item.institution === 'string' ? item.institution.trim().slice(0, 40) : '';
+    if (!institution) return { valid: false, error: `第 ${index + 1} 筆定存缺少銀行／機構名稱。` };
+    if (!CURRENCIES[item.currency]) return { valid: false, error: `第 ${index + 1} 筆定存貨幣 (${item.currency}) 不支援。` };
+
+    const principalCents = Number(item.principalCents);
+    if (!Number.isSafeInteger(principalCents) || principalCents <= 0) {
+      return { valid: false, error: `第 ${index + 1} 筆定存本金金額無效。` };
+    }
+    const rate = Number(item.annualRatePercent);
+    if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
+      return { valid: false, error: `第 ${index + 1} 筆定存年利率無效。` };
+    }
+    if (!parseLocalDate(item.startDate)) return { valid: false, error: `第 ${index + 1} 筆定存開始日期無效。` };
+    if (!parseLocalDate(item.endDate)) return { valid: false, error: `第 ${index + 1} 筆定存結束日期無效。` };
+    if (item.endDate <= item.startDate) return { valid: false, error: `第 ${index + 1} 筆定存結束日期必須晚於開始日期。` };
+
+    const dayCountBasis = Number(item.dayCountBasis) === 360 ? 360 : 365;
+    const rawRemind = Number(item.remindDaysBefore);
+    const remindDaysBefore =
+      Number.isInteger(rawRemind) && rawRemind >= 0 && rawRemind <= 365
+        ? rawRemind
+        : DEFAULT_REMINDER_SETTINGS.depositLeadDays;
+
+    const settledInt =
+      item.settledInterestCents !== null && item.settledInterestCents !== undefined && Number.isSafeInteger(Number(item.settledInterestCents)) && Number(item.settledInterestCents) >= 0
+        ? Number(item.settledInterestCents)
+        : null;
+
+    return {
+      valid: true,
+      item: {
+        id: typeof item.id === 'string' && item.id ? item.id : `dep_${Date.now()}_${index}`,
+        passiveType,
+        institution,
+        currency: item.currency,
+        principalCents,
+        annualRatePercent: Math.round(rate * 10000) / 10000,
+        startDate: item.startDate,
+        endDate: item.endDate,
+        dayCountBasis,
+        remindDaysBefore,
+        personId: typeof item.personId === 'string' ? item.personId : '',
+        note: typeof item.note === 'string' ? item.note.slice(0, 120) : '',
+        settled: Boolean(item.settled),
+        settledAt: Number.isFinite(Number(item.settledAt)) ? Number(item.settledAt) : null,
+        settledInterestCents: settledInt,
+        linkedTransactionId: typeof item.linkedTransactionId === 'string' && item.linkedTransactionId ? item.linkedTransactionId : null,
+        createdAt: Number.isFinite(Number(item.createdAt)) ? Number(item.createdAt) : Date.now(),
+      },
+    };
+  }
+
   function validateImportedState(rawObj) {
     if (!rawObj || typeof rawObj !== 'object') return { valid: false, error: 'JSON 檔案格式無效。' };
     if (!Array.isArray(rawObj.transactions)) return { valid: false, error: '缺少有效的 transactions 陣列。' };
@@ -707,6 +1018,24 @@
       }
     }
 
+    const cleanedPassive = [];
+    if (rawObj.passiveIncomes !== undefined) {
+      if (!Array.isArray(rawObj.passiveIncomes)) return { valid: false, error: 'passiveIncomes 必須為陣列。' };
+      for (let i = 0; i < rawObj.passiveIncomes.length; i++) {
+        const res = validatePassiveIncomeObj(rawObj.passiveIncomes[i], i);
+        if (!res.valid) return res;
+        cleanedPassive.push(res.item);
+      }
+    }
+
+    const rawRS = rawObj.reminderSettings && typeof rawObj.reminderSettings === 'object' ? rawObj.reminderSettings : {};
+    const billLead = Number(rawRS.billLeadDays);
+    const depLead = Number(rawRS.depositLeadDays);
+    const reminderSettings = {
+      billLeadDays: Number.isInteger(billLead) && billLead >= 0 && billLead <= 31 ? billLead : DEFAULT_REMINDER_SETTINGS.billLeadDays,
+      depositLeadDays: Number.isInteger(depLead) && depLead >= 0 && depLead <= 90 ? depLead : DEFAULT_REMINDER_SETTINGS.depositLeadDays,
+    };
+
     const ratesToHKD = { ...DEFAULT_RATES_TO_HKD };
     if (rawObj.ratesToHKD && typeof rawObj.ratesToHKD === 'object') {
       for (const code of Object.keys(DEFAULT_RATES_TO_HKD)) {
@@ -721,8 +1050,10 @@
       data: {
         transactions: cleanedTx,
         recurringRules: cleanedRules,
+        passiveIncomes: cleanedPassive,
         customCategories,
         customPeople,
+        reminderSettings,
         ratesToHKD,
         showHKDEquivalent: rawObj.showHKDEquivalent !== false,
       },
@@ -861,7 +1192,59 @@
       createdAt: now - (recurringRaw.length - idx) * 1000,
     }));
 
-    return { transactions, recurringRules };
+    const passiveRaw = [
+      {
+        passiveType: 'time_deposit',
+        institution: 'HSBC',
+        currency: 'HKD',
+        principalCents: 51157500,
+        annualRatePercent: 3.15,
+        startDate: addDays(anchorDateStr, -32),
+        endDate: addDays(anchorDateStr, 59),
+        dayCountBasis: 365,
+        remindDaysBefore: 14,
+        personId: 'family',
+        note: '港幣 3 個月新資金定存',
+      },
+      {
+        passiveType: 'time_deposit',
+        institution: '中銀香港',
+        currency: 'HKD',
+        principalCents: 20000000,
+        annualRatePercent: 3.4,
+        startDate: addDays(anchorDateStr, -86),
+        endDate: addDays(anchorDateStr, 5),
+        dayCountBasis: 365,
+        remindDaysBefore: 14,
+        personId: 'self',
+        note: '到期前提醒範例',
+      },
+      {
+        passiveType: 'time_deposit',
+        institution: 'ZA Bank',
+        currency: 'USD',
+        principalCents: 1000000,
+        annualRatePercent: 4.2,
+        startDate: addDays(anchorDateStr, -15),
+        endDate: addDays(anchorDateStr, 75),
+        dayCountBasis: 360,
+        remindDaysBefore: 14,
+        personId: 'wife',
+        note: '美元 3 個月定期（360天制）',
+      },
+    ];
+
+    const passiveIncomes = passiveRaw.map((item, idx) => ({
+      id: `demo_dep_${now}_${idx}`,
+      ...item,
+      settled: false,
+      settledAt: null,
+      settledInterestCents: null,
+      linkedTransactionId: null,
+      createdAt: now - (passiveRaw.length - idx) * 1000,
+    }));
+
+    return { transactions, recurringRules, passiveIncomes };
   }
 
   function buildDemoTransactions(anchorDateStr) {
@@ -943,8 +1326,18 @@
       buildDemoData,
       buildDemoTransactions,
       DEFAULT_RATES_TO_HKD,
+      DEFAULT_INCOME_CATEGORIES,
       DEFAULT_EXPENSE_CATEGORIES,
       DEFAULT_PEOPLE,
+      PASSIVE_INCOME_TYPES,
+      DEFAULT_REMINDER_SETTINGS,
+      parseRatePercent,
+      calculateDepositMetrics,
+      getDepositStatus,
+      getMonthlyBillReminderSummary,
+      getExpiringDepositsSummary,
+      aggregatePassiveIncomes,
+      generatePassiveCsv,
     };
   }
 
@@ -962,8 +1355,10 @@
   const defaultState = () => ({
     transactions: [],
     recurringRules: [],
+    passiveIncomes: [],
     customCategories: { income: [], expense: [] },
     customPeople: [],
+    reminderSettings: { ...DEFAULT_REMINDER_SETTINGS },
     ratesToHKD: { ...DEFAULT_RATES_TO_HKD },
     showHKDEquivalent: true,
   });
@@ -1021,6 +1416,12 @@
     searchCurrency: 'ALL',
     searchStart: '',
     searchEnd: '',
+    billsFilter: 'all',
+    passiveFilter: 'all',
+    passiveFormOpen: false,
+    editingPassiveId: null,
+    confirmDeletePassiveId: null,
+    pendingSettleDepositId: null,
   };
 
   let toastTimer = null;
@@ -1274,6 +1675,95 @@
   function updateRecurringTabBadge() {
     const activeCount = state.recurringRules.filter((r) => getRuleStatus(r, todayStr).status !== 'ended').length;
     document.getElementById('recurring-tab-count').textContent = String(activeCount);
+    const depActiveCount = (state.passiveIncomes || []).filter((d) => !d.settled).length;
+    const pTabCount = document.getElementById('passive-tab-count');
+    if (pTabCount) pTabCount.textContent = String(depActiveCount);
+  }
+
+  function formatUnpaidAmountShort(agg) {
+    const parts = agg.expenseByCurrency.map((it) => formatMoney(it.cents, it.currency));
+    if (parts.length === 0) return '';
+    if (state.showHKDEquivalent && agg.isMultiCurrency) {
+      return `≈ ${formatMoney(agg.expenseHkdCents, 'HKD')}`;
+    }
+    return parts.join('、');
+  }
+
+  function renderReminderCenter() {
+    const center = document.getElementById('reminder-center');
+    const billBtn = document.getElementById('alert-monthly-bills');
+    const depBtn = document.getElementById('alert-deposit-maturity');
+    const recDot = document.getElementById('recurring-alert-dot');
+    const passDot = document.getElementById('passive-alert-dot');
+    if (!center || !billBtn || !depBtn) return;
+
+    const billLead = state.reminderSettings ? state.reminderSettings.billLeadDays : DEFAULT_REMINDER_SETTINGS.billLeadDays;
+    const depLead = state.reminderSettings ? state.reminderSettings.depositLeadDays : DEFAULT_REMINDER_SETTINGS.depositLeadDays;
+
+    const billSummary = getMonthlyBillReminderSummary(
+      state,
+      todayDateObj.getFullYear(),
+      todayDateObj.getMonth(),
+      todayStr,
+      billLead
+    );
+    const unpaidCount = billSummary.unpaidBills.length;
+    const hasUrgentBill = billSummary.overdueCount > 0 || billSummary.dueTodayCount > 0;
+    if (recDot) recDot.hidden = !(unpaidCount > 0 && (hasUrgentBill || billSummary.dueSoonCount > 0 || billSummary.pendingAmountCount > 0));
+
+    if (unpaidCount > 0) {
+      const tags = [];
+      if (billSummary.overdueCount > 0) tags.push(`已逾期 ${billSummary.overdueCount} 筆`);
+      if (billSummary.dueTodayCount > 0) tags.push(`今日到期 ${billSummary.dueTodayCount} 筆`);
+      if (billSummary.dueSoonCount > 0) tags.push(`${billLead} 天內到期 ${billSummary.dueSoonCount} 筆`);
+      if (billSummary.pendingAmountCount > 0) tags.push(`待填金額 ${billSummary.pendingAmountCount} 筆`);
+      const totalStr = formatUnpaidAmountShort(billSummary.unpaidTotals);
+      const detail = [tags.join(' · '), totalStr ? `已知待繳 ${totalStr}` : ''].filter(Boolean).join('｜');
+      billBtn.textContent = '';
+      billBtn.className = `reminder-strip is-bills${hasUrgentBill ? ' is-urgent' : ''}`;
+      billBtn.appendChild(
+        createEl(
+          'span',
+          'reminder-strip-main tabular',
+          `本月尚有 ${unpaidCount} 筆待繳支出${detail ? `（${detail}）` : ''}`
+        )
+      );
+      billBtn.appendChild(createEl('span', 'reminder-strip-cta', '前往處理 →'));
+      billBtn.hidden = false;
+    } else {
+      billBtn.hidden = true;
+    }
+
+    const depSummary = getExpiringDepositsSummary(state, todayStr, depLead);
+    const urgentDepCount = depSummary.urgentItems.length;
+    const hasOverdueDep = depSummary.maturedPendingCount > 0 || depSummary.dueTodayCount > 0;
+    if (passDot) passDot.hidden = urgentDepCount === 0;
+
+    if (urgentDepCount > 0) {
+      const nearest = depSummary.urgentItems[0];
+      const parts = [];
+      if (depSummary.maturedPendingCount > 0) parts.push(`已到期未處理 ${depSummary.maturedPendingCount} 筆`);
+      if (depSummary.dueTodayCount > 0) parts.push(`今日到期 ${depSummary.dueTodayCount} 筆`);
+      if (depSummary.maturingSoonCount > 0) parts.push(`即將到期 ${depSummary.maturingSoonCount} 筆`);
+      const nearestDesc = nearest
+        ? `最近：${nearest.dep.institution}（${nearest.dep.endDate}，${nearest.label}，預計本息 ${formatMoney(nearest.metrics.maturityCents, nearest.dep.currency)}）`
+        : '';
+      depBtn.textContent = '';
+      depBtn.className = `reminder-strip is-deposit${hasOverdueDep ? ' is-urgent' : ''}`;
+      depBtn.appendChild(
+        createEl(
+          'span',
+          'reminder-strip-main tabular',
+          `定期存款提醒：${parts.join(' · ')}${nearestDesc ? `｜${nearestDesc}` : ''}`
+        )
+      );
+      depBtn.appendChild(createEl('span', 'reminder-strip-cta', '查看定存 →'));
+      depBtn.hidden = false;
+    } else {
+      depBtn.hidden = true;
+    }
+
+    center.hidden = billBtn.hidden && depBtn.hidden;
   }
 
   function renderCalendar() {
@@ -1286,26 +1776,42 @@
     const visibleTx = getTransactionsInRange(state, cells[0].date, cells[cells.length - 1].date);
 
     const activity = {};
+    const ensureAct = (dStr) => {
+      if (!activity[dStr]) activity[dStr] = { income: 0, expense: 0, pending: 0, maturity: 0 };
+      return activity[dStr];
+    };
     for (const tx of visibleTx) {
-      if (!activity[tx.date]) activity[tx.date] = { income: 0, expense: 0, pending: 0 };
-      if (tx.isPendingAmount || (tx.isVariableAmount && !tx.paid)) {
-        activity[tx.date].pending += 1;
+      const act = ensureAct(tx.date);
+      if (tx.isPendingAmount || (tx.isRecurring && tx.type === 'expense' && !tx.paid)) {
+        act.pending += 1;
       }
-      if (tx.type === 'income') activity[tx.date].income += 1;
-      else activity[tx.date].expense += 1;
+      if (tx.type === 'income') act.income += 1;
+      else act.expense += 1;
+    }
+
+    const rangeStart = cells[0].date;
+    const rangeEnd = cells[cells.length - 1].date;
+    for (const dep of state.passiveIncomes || []) {
+      if (!dep.settled && dep.endDate >= rangeStart && dep.endDate <= rangeEnd) {
+        ensureAct(dep.endDate).maturity += 1;
+      }
     }
 
     const monthKey = `${ui.calYear}-${String(ui.calMonth + 1).padStart(2, '0')}`;
     const monthItems = visibleTx.filter((tx) => getMonthKey(tx.date) === monthKey);
     countEl.textContent = `本月 ${monthItems.length} 筆`;
 
-    // Daily view pending banner
-    const monthPending = monthItems.filter((tx) => tx.isPendingAmount || (tx.isVariableAmount && !tx.paid));
+    // Show non-current month unpaid banner only (current month is covered globally by #reminder-center)
+    const isViewingCurrentMonth =
+      ui.calYear === todayDateObj.getFullYear() && ui.calMonth === todayDateObj.getMonth();
+    const monthUnpaid = monthItems.filter(
+      (tx) => tx.isRecurring && tx.type === 'expense' && (tx.isPendingAmount || !tx.paid)
+    );
     const banner = document.getElementById('daily-pending-banner');
-    if (monthPending.length > 0) {
+    if (!isViewingCurrentMonth && monthUnpaid.length > 0) {
       banner.textContent = '';
       banner.appendChild(
-        createEl('span', '', `${ui.calYear}年${ui.calMonth + 1}月尚有 ${monthPending.length} 筆待填／待繳浮動帳單`)
+        createEl('span', '', `${ui.calYear}年${ui.calMonth + 1}月尚有 ${monthUnpaid.length} 筆待繳／待填固定支出`)
       );
       banner.appendChild(createEl('span', '', '前往集中處理 →'));
       banner.hidden = false;
@@ -1327,6 +1833,7 @@
         if (info.income) ariaParts.push(`收入 ${info.income} 筆`);
         if (info.expense) ariaParts.push(`支出 ${info.expense} 筆`);
         if (info.pending) ariaParts.push(`待填／待繳 ${info.pending} 筆`);
+        if (info.maturity) ariaParts.push(`定存到期 ${info.maturity} 筆`);
       } else {
         ariaParts.push('無紀錄');
       }
@@ -1339,6 +1846,7 @@
       if (info && info.income > 0) dots.appendChild(createEl('i', 'dot dot-income'));
       if (info && info.expense > 0) dots.appendChild(createEl('i', 'dot dot-expense'));
       if (info && info.pending > 0) dots.appendChild(createEl('i', 'dot dot-pending'));
+      if (info && info.maturity > 0) dots.appendChild(createEl('i', 'dot dot-maturity'));
       btn.appendChild(dots);
 
       btn.addEventListener('click', () => selectDate(cell.date, { syncFormDate: !ui.editingId && !ui.editingRuleId }));
@@ -1644,6 +2152,28 @@
     document.getElementById('selected-date-heading').textContent = formatDateHeading(ui.selectedDate);
     document.getElementById('input-date-jump').value = ui.selectedDate;
 
+    const matBanner = document.getElementById('daily-maturity-banner');
+    if (matBanner) {
+      const maturingToday = (state.passiveIncomes || []).filter(
+        (d) => !d.settled && d.endDate === ui.selectedDate
+      );
+      if (maturingToday.length > 0) {
+        const desc = maturingToday
+          .map((d) => {
+            const m = calculateDepositMetrics(d, todayStr);
+            if (!m.valid) return d.institution;
+            return `${d.institution}（利息 ${formatMoney(m.interestCents, d.currency)}，本息 ${formatMoney(m.maturityCents, d.currency)}）`;
+          })
+          .join('、');
+        matBanner.textContent = '';
+        matBanner.appendChild(createEl('span', 'tabular', `當日定存到期：${desc}`));
+        matBanner.appendChild(createEl('span', '', '前往被動收入處理 →'));
+        matBanner.hidden = false;
+      } else {
+        matBanner.hidden = true;
+      }
+    }
+
     const dayTxAll = getTransactionsInRange(state, ui.selectedDate, ui.selectedDate).sort(
       (a, b) => (b.createdAt || 0) - (a.createdAt || 0)
     );
@@ -1685,7 +2215,7 @@
             : '你可以在表單新增當日單次／固定收支，或在「固定收支」分頁一鍵匯入 4 張信用卡排程。'
         )
       );
-      if (!hasAnyOnDay && state.transactions.length === 0 && state.recurringRules.length === 0) {
+      if (!hasAnyOnDay && state.transactions.length === 0 && state.recurringRules.length === 0 && (state.passiveIncomes || []).length === 0) {
         const actions = createEl('div', 'empty-state-actions');
         const demoBtn = createEl('button', 'btn-secondary compact', '載入示範資料');
         demoBtn.type = 'button';
@@ -1904,27 +2434,71 @@
     }
   }
 
+  function getUrgencyPillMeta(tx) {
+    if (tx.isPaid) return { cls: 'is-paid', text: '已繳' };
+    if (tx.urgency === 'overdue') return { cls: 'is-overdue', text: `已逾期 ${Math.abs(tx.daysUntilDue)} 天` };
+    if (tx.urgency === 'due_today') return { cls: 'is-due-today', text: '今日到期' };
+    if (tx.urgency === 'due_soon') return { cls: 'is-due-soon', text: `${tx.daysUntilDue} 天後到期` };
+    return { cls: 'is-upcoming', text: `${tx.daysUntilDue} 天後` };
+  }
+
   function renderMonthlyBillsChecklist() {
     document.getElementById('monthly-bills-month-label').textContent = formatMonthLabel(ui.billsYear, ui.billsMonth);
-    const mStart = formatLocalDate(new Date(ui.billsYear, ui.billsMonth, 1));
-    const mEnd = formatLocalDate(new Date(ui.billsYear, ui.billsMonth, daysInMonth(ui.billsYear, ui.billsMonth)));
+    const billLead = state.reminderSettings ? state.reminderSettings.billLeadDays : DEFAULT_REMINDER_SETTINGS.billLeadDays;
+    const leadSel = document.getElementById('bill-reminder-days');
+    if (leadSel) leadSel.value = String(billLead);
 
-    const items = [];
-    for (const rule of state.recurringRules) {
-      if (!rule.isVariableAmount && rule.categoryId !== 'credit_card') continue;
-      for (const occ of expandRecurringRule(rule, mStart, mEnd)) items.push(occ);
-    }
-    items.sort((a, b) => a.date.localeCompare(b.date));
+    document.querySelectorAll('[data-bills-filter]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.billsFilter === ui.billsFilter);
+    });
 
-    const pendingNum = items.filter((x) => x.isPendingAmount || !x.paid).length;
+    const summary = getMonthlyBillReminderSummary(state, ui.billsYear, ui.billsMonth, todayStr, billLead);
+    const allItems = summary.allBills;
+    const unpaidNum = summary.unpaidBills.length;
+
     document.getElementById('monthly-bills-count').textContent =
-      items.length === 0 ? '0 筆' : pendingNum > 0 ? `待處理 ${pendingNum} / ${items.length}` : `已全部繳清 (${items.length})`;
+      allItems.length === 0 ? '0 筆' : unpaidNum > 0 ? `待繳 ${unpaidNum} / ${allItems.length}` : `已全部繳清 (${allItems.length})`;
+
+    const summaryBar = document.getElementById('monthly-bills-summary');
+    if (summaryBar) {
+      if (allItems.length > 0) {
+        summaryBar.textContent = '';
+        const counts = createEl('div', 'bills-summary-counts');
+        counts.appendChild(createEl('span', '', `待繳 ${unpaidNum} 筆`));
+        if (summary.overdueCount > 0) counts.appendChild(createEl('span', 'urgency-pill is-overdue', `已逾期 ${summary.overdueCount}`));
+        if (summary.dueTodayCount > 0) counts.appendChild(createEl('span', 'urgency-pill is-due-today', `今日到期 ${summary.dueTodayCount}`));
+        if (summary.dueSoonCount > 0) counts.appendChild(createEl('span', 'urgency-pill is-due-soon', `即將到期 ${summary.dueSoonCount}`));
+        if (summary.pendingAmountCount > 0) counts.appendChild(createEl('span', 'tag-remind', `待填金額 ${summary.pendingAmountCount}`));
+        counts.appendChild(createEl('span', '', `已繳 ${summary.paidBills.length} 筆`));
+        summaryBar.appendChild(counts);
+        const totalTxt = formatUnpaidAmountShort(summary.unpaidTotals);
+        if (totalTxt) {
+          summaryBar.appendChild(createEl('span', 'bills-summary-total', `已知待繳合計：${totalTxt}`));
+        }
+        summaryBar.hidden = false;
+      } else {
+        summaryBar.hidden = true;
+      }
+    }
+
+    const items =
+      ui.billsFilter === 'unpaid'
+        ? summary.unpaidBills
+        : ui.billsFilter === 'paid'
+        ? summary.paidBills
+        : allItems;
 
     const listEl = document.getElementById('monthly-bills-list');
     listEl.textContent = '';
 
     if (items.length === 0) {
-      const empty = createEl('p', 'subtle-note', '本月沒有浮動金額或信用卡固定帳單。你可按上方「+ 匯入 4 張信用卡」快速建立排程。');
+      const msg =
+        allItems.length === 0
+          ? '本月沒有任何固定支出或浮動帳單。你可按上方「+ 新增每月待繳支出」或「+ 匯入 4 張信用卡」快速建立排程。'
+          : ui.billsFilter === 'unpaid'
+          ? '本月所有固定支出皆已繳清！'
+          : '本月暫無已繳紀錄。';
+      const empty = createEl('p', 'subtle-note', msg);
       empty.style.padding = '12px 0 4px';
       listEl.appendChild(empty);
       return;
@@ -1942,6 +2516,9 @@
         selectDate(tx.date, { syncFormDate: !ui.editingId && !ui.editingRuleId });
       });
       left.appendChild(dateBtn);
+
+      const uMeta = getUrgencyPillMeta(tx);
+      left.appendChild(createEl('span', `urgency-pill ${uMeta.cls}`, uMeta.text));
 
       left.appendChild(createEl('span', `tx-cat-badge ${tx.type}`, getCategoryName(tx.categoryId, tx.type)));
       const bpName = getPersonName(tx.personId);
@@ -1962,7 +2539,7 @@
         const stBtn = createEl(
           'button',
           `bill-status-btn ${tx.paid ? 'is-paid' : 'is-unpaid'}`,
-          tx.paid ? (tx.type === 'income' ? '✓ 已收' : '✓ 已繳') : (tx.type === 'income' ? '○ 待收' : '○ 待繳')
+          tx.paid ? '✓ 已繳' : '○ 待繳'
         );
         stBtn.type = 'button';
         stBtn.addEventListener('click', () => toggleBillPaid(tx.ruleId, tx.occurrenceDate));
@@ -2119,12 +2696,569 @@
     }
   }
 
+  // =========================================================
+  // Passive Income / Time Deposits View & Actions
+  // =========================================================
+
+  function populatePassivePersonSelect() {
+    const sel = document.getElementById('passive-person');
+    if (!sel) return;
+    const prev = sel.value;
+    sel.textContent = '';
+    const noneOpt = createEl('option', '', '不標記');
+    noneOpt.value = '';
+    sel.appendChild(noneOpt);
+    for (const p of getPeopleList()) {
+      const o = createEl('option', '', p.name);
+      o.value = p.id;
+      sel.appendChild(o);
+    }
+    sel.value = Array.from(sel.options).some((o) => o.value === prev) ? prev : '';
+  }
+
+  function renderPassiveCalcPreview() {
+    const daysEl = document.getElementById('calc-days');
+    const formulaEl = document.getElementById('calc-formula');
+    const intEl = document.getElementById('calc-interest');
+    const matEl = document.getElementById('calc-maturity');
+    const hkdEl = document.getElementById('calc-hkd-hint');
+    if (!daysEl || !formulaEl || !intEl || !matEl || !hkdEl) return;
+
+    const startDate = document.getElementById('passive-start-date').value;
+    const endDate = document.getElementById('passive-end-date').value;
+    const currency = document.getElementById('passive-currency').value || 'HKD';
+    const principalCents = parseAmountToCents(document.getElementById('passive-principal').value);
+    const rate = parseRatePercent(document.getElementById('passive-rate').value);
+    const basis = Number(document.getElementById('passive-day-basis').value) === 360 ? 360 : 365;
+
+    const days = parseLocalDate(startDate) && parseLocalDate(endDate) ? diffCalendarDays(endDate, startDate) : 0;
+    daysEl.textContent = days > 0 ? `${days} 天` : '請確認日期';
+
+    if (!principalCents || rate === null || days <= 0) {
+      formulaEl.textContent = `本金 × 利率 × 天數 ÷ ${basis}`;
+      intEl.textContent = '—';
+      matEl.textContent = '—';
+      hkdEl.hidden = true;
+      return;
+    }
+
+    const metrics = calculateDepositMetrics({
+      startDate,
+      endDate,
+      principalCents,
+      annualRatePercent: rate,
+      dayCountBasis: basis,
+    });
+    formulaEl.textContent = `${rate}% × ${days} ÷ ${basis}`;
+    intEl.textContent = formatMoney(metrics.interestCents, currency);
+    matEl.textContent = formatMoney(metrics.maturityCents, currency);
+
+    if (currency !== 'HKD' && state.showHKDEquivalent) {
+      hkdEl.textContent = `按參考匯率折算：利息 ≈ ${formatMoney(toHkdCents(metrics.interestCents, currency, state.ratesToHKD), 'HKD')}｜到期本息 ≈ ${formatMoney(toHkdCents(metrics.maturityCents, currency, state.ratesToHKD), 'HKD')}`;
+      hkdEl.hidden = false;
+    } else {
+      hkdEl.hidden = true;
+    }
+  }
+
+  function openNewPassiveForm(prefill = null) {
+    ui.editingPassiveId = null;
+    ui.passiveFormOpen = true;
+    const panel = document.getElementById('passive-form-panel');
+    document.getElementById('passive-form-title').textContent = prefill ? '續期新定期存款' : '新增定期存款 / 被動收入';
+    document.getElementById('passive-submit').textContent = '儲存定存紀錄';
+    document.getElementById('passive-form-error').hidden = true;
+    populatePassivePersonSelect();
+
+    const defaultLead = state.reminderSettings ? state.reminderSettings.depositLeadDays : DEFAULT_REMINDER_SETTINGS.depositLeadDays;
+    document.getElementById('passive-institution').value = prefill ? prefill.institution : '';
+    document.getElementById('passive-type').value = prefill ? prefill.passiveType : 'time_deposit';
+    document.getElementById('passive-person').value = prefill ? (prefill.personId || '') : '';
+    const startVal = prefill ? prefill.startDate : todayStr;
+    document.getElementById('passive-start-date').value = startVal;
+    document.getElementById('passive-end-date').value = prefill ? prefill.endDate : addMonthsToDateStr(startVal, 3);
+    document.getElementById('passive-currency').value = prefill ? prefill.currency : 'HKD';
+    document.getElementById('passive-principal').value = prefill ? (prefill.principalCents / 100).toFixed(2) : '';
+    document.getElementById('passive-rate').value = prefill ? String(prefill.annualRatePercent) : '';
+    document.getElementById('passive-day-basis').value = prefill ? String(prefill.dayCountBasis) : '365';
+    document.getElementById('passive-remind-days').value = String(prefill ? prefill.remindDaysBefore : defaultLead);
+    document.getElementById('passive-note').value = prefill ? (prefill.note || '') : '';
+
+    panel.hidden = false;
+    renderPassiveCalcPreview();
+    panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    document.getElementById('passive-institution').focus();
+  }
+
+  function closePassiveForm() {
+    ui.passiveFormOpen = false;
+    ui.editingPassiveId = null;
+    const panel = document.getElementById('passive-form-panel');
+    if (panel) panel.hidden = true;
+  }
+
+  function startEditPassive(id) {
+    const dep = (state.passiveIncomes || []).find((d) => d.id === id);
+    if (!dep) return;
+    ui.editingPassiveId = dep.id;
+    ui.passiveFormOpen = true;
+    populatePassivePersonSelect();
+
+    document.getElementById('passive-form-title').textContent = '編輯定期存款 / 被動收入';
+    document.getElementById('passive-submit').textContent = '更新定存紀錄';
+    document.getElementById('passive-form-error').hidden = true;
+
+    document.getElementById('passive-institution').value = dep.institution;
+    document.getElementById('passive-type').value = dep.passiveType;
+    document.getElementById('passive-person').value = dep.personId || '';
+    document.getElementById('passive-start-date').value = dep.startDate;
+    document.getElementById('passive-end-date').value = dep.endDate;
+    document.getElementById('passive-currency').value = dep.currency;
+    document.getElementById('passive-principal').value = (dep.principalCents / 100).toFixed(2);
+    document.getElementById('passive-rate').value = String(dep.annualRatePercent);
+    document.getElementById('passive-day-basis').value = String(dep.dayCountBasis);
+    document.getElementById('passive-remind-days').value = String(dep.remindDaysBefore);
+    document.getElementById('passive-note').value = dep.note || '';
+
+    const panel = document.getElementById('passive-form-panel');
+    panel.hidden = false;
+    renderPassiveCalcPreview();
+    panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  function startRenewDeposit(dep) {
+    const m = calculateDepositMetrics(dep, todayStr);
+    const prevDays = m.valid ? m.days : 90;
+    const newStart = dep.endDate >= todayStr ? dep.endDate : todayStr;
+    const newEnd = addDays(newStart, prevDays);
+    const newPrincipal = m.valid ? m.maturityCents : dep.principalCents;
+    openNewPassiveForm({
+      institution: dep.institution,
+      passiveType: dep.passiveType,
+      personId: dep.personId || '',
+      startDate: newStart,
+      endDate: newEnd,
+      currency: dep.currency,
+      principalCents: newPrincipal,
+      annualRatePercent: dep.annualRatePercent,
+      dayCountBasis: dep.dayCountBasis,
+      remindDaysBefore: dep.remindDaysBefore,
+      note: `續期自 ${dep.endDate} 到期定存`,
+    });
+  }
+
+  function handlePassiveFormSubmit(e) {
+    e.preventDefault();
+    const errEl = document.getElementById('passive-form-error');
+    errEl.hidden = true;
+    const showErr = (msg) => { errEl.textContent = msg; errEl.hidden = false; };
+
+    const institution = document.getElementById('passive-institution').value.trim();
+    if (!institution) { showErr('請輸入銀行／機構名稱（如：HSBC）。'); return; }
+    const startDate = document.getElementById('passive-start-date').value;
+    const endDate = document.getElementById('passive-end-date').value;
+    if (!parseLocalDate(startDate) || !parseLocalDate(endDate)) { showErr('請選擇有效的開始及結束日期。'); return; }
+    if (endDate <= startDate) { showErr('結束日期必須晚於開始日期。'); return; }
+
+    const principalCents = parseAmountToCents(document.getElementById('passive-principal').value);
+    if (!principalCents) { showErr('請輸入大於 0 的有效本金金額（最多兩位小數）。'); return; }
+
+    const rate = parseRatePercent(document.getElementById('passive-rate').value);
+    if (rate === null) { showErr('請輸入有效的年利率（0 至 100%，最多四位小數）。'); return; }
+
+    const remindRaw = Number(document.getElementById('passive-remind-days').value);
+    const remindDaysBefore = Number.isInteger(remindRaw) && remindRaw >= 0 && remindRaw <= 365 ? remindRaw : DEFAULT_REMINDER_SETTINGS.depositLeadDays;
+
+    const payload = {
+      passiveType: document.getElementById('passive-type').value || 'time_deposit',
+      institution: institution.slice(0, 40),
+      currency: document.getElementById('passive-currency').value || 'HKD',
+      principalCents,
+      annualRatePercent: rate,
+      startDate,
+      endDate,
+      dayCountBasis: Number(document.getElementById('passive-day-basis').value) === 360 ? 360 : 365,
+      remindDaysBefore,
+      personId: document.getElementById('passive-person').value || '',
+      note: document.getElementById('passive-note').value.trim().slice(0, 120),
+    };
+
+    if (!Array.isArray(state.passiveIncomes)) state.passiveIncomes = [];
+
+    if (ui.editingPassiveId) {
+      const idx = state.passiveIncomes.findIndex((d) => d.id === ui.editingPassiveId);
+      if (idx !== -1) {
+        state.passiveIncomes[idx] = { ...state.passiveIncomes[idx], ...payload };
+      }
+      showToast(`已更新 ${payload.institution} 定存紀錄`);
+    } else {
+      state.passiveIncomes.push({
+        id: `dep_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        ...payload,
+        settled: false,
+        settledAt: null,
+        settledInterestCents: null,
+        linkedTransactionId: null,
+        createdAt: Date.now(),
+      });
+      const m = calculateDepositMetrics(payload);
+      showToast(`已新增 ${payload.institution} 定存（預計利息 ${formatMoney(m.interestCents, payload.currency)}）`);
+    }
+
+    saveState();
+    closePassiveForm();
+    renderCurrentView();
+  }
+
+  function openSettleDepositModal(id) {
+    const dep = (state.passiveIncomes || []).find((d) => d.id === id);
+    if (!dep) return;
+    const m = calculateDepositMetrics(dep, todayStr);
+    if (!m.valid) return;
+    ui.pendingSettleDepositId = dep.id;
+
+    const sumEl = document.getElementById('settle-deposit-summary');
+    sumEl.textContent = '';
+    const line1 = createEl('div', '');
+    line1.appendChild(createEl('strong', '', dep.institution));
+    line1.appendChild(document.createTextNode(`（${getPassiveTypeName(dep.passiveType)}）`));
+    sumEl.appendChild(line1);
+    sumEl.appendChild(createEl('div', '', `存期：${dep.startDate} → ${dep.endDate}（共 ${m.days} 天，${dep.annualRatePercent}% / ${m.basis}天制）`));
+    sumEl.appendChild(createEl('div', '', `本金：${formatMoney(dep.principalCents, dep.currency)}｜預計利息：${formatMoney(m.interestCents, dep.currency)}｜到期本息：${formatMoney(m.maturityCents, dep.currency)}`));
+
+    document.getElementById('settle-interest-prefix').textContent = (CURRENCIES[dep.currency] || CURRENCIES.HKD).symbol;
+    document.getElementById('settle-actual-interest').value = (m.interestCents / 100).toFixed(2);
+    const alreadyLinked = Boolean(dep.linkedTransactionId);
+    const recChk = document.getElementById('settle-record-income');
+    recChk.checked = !alreadyLinked;
+    recChk.disabled = alreadyLinked;
+    document.getElementById('settle-record-income-label').textContent = alreadyLinked
+      ? '此定存利息已記入收入帳目（避免重複計算）'
+      : '同時將利息記入收入帳目（分類：定期利息／被動收入）';
+    document.getElementById('settle-deposit-error').hidden = true;
+    openModal('modal-settle-deposit');
+  }
+
+  function confirmSettleDeposit({ renewAfter = false } = {}) {
+    const depId = ui.pendingSettleDepositId;
+    const dep = (state.passiveIncomes || []).find((d) => d.id === depId);
+    if (!dep) return;
+    const errEl = document.getElementById('settle-deposit-error');
+    errEl.hidden = true;
+
+    const actualCents = parseAmountToCentsAllowZero(document.getElementById('settle-actual-interest').value);
+    if (actualCents === null) {
+      errEl.textContent = '請輸入有效的實際利息金額（最多兩位小數）。';
+      errEl.hidden = false;
+      return;
+    }
+
+    const shouldRecordIncome = document.getElementById('settle-record-income').checked && !dep.linkedTransactionId && actualCents > 0;
+    if (shouldRecordIncome) {
+      const txId = `tx_int_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      state.transactions.push({
+        id: txId,
+        type: 'income',
+        date: dep.endDate,
+        currency: dep.currency,
+        amountCents: actualCents,
+        categoryId: 'deposit_interest',
+        personId: dep.personId || '',
+        note: `${dep.institution} 定存利息（${dep.startDate}–${dep.endDate}，${dep.annualRatePercent}%）`,
+        createdAt: Date.now(),
+      });
+      dep.linkedTransactionId = txId;
+    }
+
+    dep.settled = true;
+    dep.settledAt = Date.now();
+    dep.settledInterestCents = actualCents;
+    ui.pendingSettleDepositId = null;
+
+    saveState();
+    closeModal('modal-settle-deposit');
+    renderCurrentView();
+    showToast(`已完成 ${dep.institution} 到期結算${shouldRecordIncome ? '並記入利息收入' : ''}`);
+
+    if (renewAfter) {
+      startRenewDeposit(dep);
+    }
+  }
+
+  function reopenDeposit(id) {
+    const dep = (state.passiveIncomes || []).find((d) => d.id === id);
+    if (!dep) return;
+    dep.settled = false;
+    dep.settledAt = null;
+    saveState();
+    renderCurrentView();
+    showToast(`已將 ${dep.institution} 恢復為進行中`);
+  }
+
+  function deletePassiveIncome(id) {
+    state.passiveIncomes = (state.passiveIncomes || []).filter((d) => d.id !== id);
+    ui.confirmDeletePassiveId = null;
+    if (ui.editingPassiveId === id) closePassiveForm();
+    saveState();
+    renderCurrentView();
+    showToast('已刪除定存／被動收入紀錄');
+  }
+
+  function handleExportPassiveCsv() {
+    const list = state.passiveIncomes || [];
+    if (list.length === 0) {
+      showToast('目前沒有定期存款紀錄可供匯出');
+      return;
+    }
+    const lead = state.reminderSettings ? state.reminderSettings.depositLeadDays : DEFAULT_REMINDER_SETTINGS.depositLeadDays;
+    triggerDownload(
+      generatePassiveCsv(list, state.ratesToHKD, getPersonName, todayStr, lead),
+      `time_deposits_${todayStr}.csv`,
+      'text/csv;charset=utf-8'
+    );
+    showToast(`已匯出 ${list.length} 筆定期存款 CSV`);
+  }
+
+  function renderPassiveView() {
+    const depLead = state.reminderSettings ? state.reminderSettings.depositLeadDays : DEFAULT_REMINDER_SETTINGS.depositLeadDays;
+    const leadSel = document.getElementById('passive-default-remind-days');
+    if (leadSel) leadSel.value = String(depLead);
+
+    const summary = getExpiringDepositsSummary(state, todayStr, depLead);
+    const agg = aggregatePassiveIncomes(state.passiveIncomes || [], state.ratesToHKD, todayStr, depLead);
+
+    document.getElementById('passive-stats-active').textContent = `進行中 ${summary.activeCount}`;
+    document.getElementById('passive-stats-soon').textContent = `即將／已到期 ${summary.urgentItems.length}`;
+    document.getElementById('passive-stats-settled').textContent = `已完結 ${summary.settledCount}`;
+
+    document.querySelectorAll('[data-passive-filter]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.passiveFilter === ui.passiveFilter);
+    });
+
+    renderKpiValues(document.getElementById('passive-kpi-principal'), agg.principalByCurrency, agg.principalHkdCents, 'net', agg.isMultiCurrency);
+    renderKpiValues(document.getElementById('passive-kpi-interest'), agg.interestByCurrency, agg.interestHkdCents, 'income', agg.isMultiCurrency);
+    renderKpiValues(document.getElementById('passive-kpi-maturity'), agg.maturityByCurrency, agg.maturityHkdCents, 'income', agg.isMultiCurrency);
+
+    const alertsPanel = document.getElementById('passive-alerts-panel');
+    const alertsList = document.getElementById('passive-alerts-list');
+    alertsList.textContent = '';
+    if (summary.urgentItems.length > 0) {
+      for (const entry of summary.urgentItems) {
+        const { dep, metrics, status, label } = entry;
+        const row = createEl('div', 'maturity-alert-row');
+        const info = createEl('div', 'maturity-alert-info');
+        const t = createEl('div', 'maturity-alert-title');
+        t.appendChild(createEl('span', `deposit-status-dot is-${status}`));
+        t.appendChild(createEl('span', '', dep.institution));
+        t.appendChild(createEl('span', `urgency-pill ${status === 'maturing_soon' ? 'is-due-soon' : 'is-overdue'}`, label));
+        info.appendChild(t);
+        info.appendChild(
+          createEl(
+            'div',
+            'maturity-alert-meta tabular',
+            `到期日：${dep.endDate}｜本金 ${formatMoney(dep.principalCents, dep.currency)} · 預計利息 ${formatMoney(metrics.interestCents, dep.currency)} · 到期本息 ${formatMoney(metrics.maturityCents, dep.currency)}`
+          )
+        );
+        const btns = createEl('div', 'deposit-actions');
+        const settleBtn = createEl('button', 'btn-primary compact-btn', '到期結算');
+        settleBtn.type = 'button';
+        settleBtn.addEventListener('click', () => openSettleDepositModal(dep.id));
+        const renewBtn = createEl('button', 'btn-secondary compact-btn', '續期新定存');
+        renewBtn.type = 'button';
+        renewBtn.addEventListener('click', () => startRenewDeposit(dep));
+        btns.appendChild(settleBtn);
+        btns.appendChild(renewBtn);
+        row.appendChild(info);
+        row.appendChild(btns);
+        alertsList.appendChild(row);
+      }
+      alertsPanel.hidden = false;
+    } else {
+      alertsPanel.hidden = true;
+    }
+
+    const filtered = summary.items
+      .filter((entry) => {
+        if (ui.passiveFilter === 'active') return entry.status !== 'settled';
+        if (ui.passiveFilter === 'urgent') return entry.urgent;
+        if (ui.passiveFilter === 'settled') return entry.status === 'settled';
+        return true;
+      })
+      .sort((a, b) => {
+        const rank = { matured_pending: 0, due_today: 1, maturing_soon: 2, active: 3, upcoming: 4, settled: 5 };
+        if (rank[a.status] !== rank[b.status]) return rank[a.status] - rank[b.status];
+        return a.dep.endDate.localeCompare(b.dep.endDate);
+      });
+
+    document.getElementById('passive-count-badge').textContent = `${filtered.length} 筆`;
+    const container = document.getElementById('passive-list-container');
+    container.textContent = '';
+
+    if (filtered.length === 0) {
+      const empty = createEl('div', 'empty-state');
+      empty.style.borderTop = '0';
+      empty.appendChild(
+        createEl(
+          'p',
+          'empty-state-title',
+          (state.passiveIncomes || []).length > 0 ? '沒有符合篩選條件的定存紀錄' : '暫未記錄任何定期存款或被動收入'
+        )
+      );
+      empty.appendChild(
+        createEl(
+          'p',
+          'empty-state-desc',
+          '輸入銀行、開始日、結束日、利率及本金，系統會自動計算利息、到期金額並在到期前提醒你。'
+        )
+      );
+      const actions = createEl('div', 'empty-state-actions');
+      const addBtn = createEl('button', 'btn-primary compact-btn', '+ 新增定期存款');
+      addBtn.type = 'button';
+      addBtn.addEventListener('click', () => openNewPassiveForm());
+      actions.appendChild(addBtn);
+      empty.appendChild(actions);
+      container.appendChild(empty);
+      return;
+    }
+
+    const table = createEl('table', 'passive-table');
+    const thead = document.createElement('thead');
+    const hr = document.createElement('tr');
+    [
+      { label: '銀行／機構', num: false },
+      { label: '開始日期', num: false },
+      { label: '結束日期 / 存期', num: false },
+      { label: '年利率', num: true },
+      { label: '本金', num: true },
+      { label: '預計利息', num: true },
+      { label: '到期後金額', num: true },
+      { label: '操作', num: true },
+    ].forEach((col) => {
+      const th = createEl('th', col.num ? 'num-col' : '', col.label);
+      hr.appendChild(th);
+    });
+    thead.appendChild(hr);
+    table.appendChild(thead);
+
+    const tbody = document.createElement('tbody');
+    for (const entry of filtered) {
+      const { dep, metrics, status, label, urgent } = entry;
+      if (!metrics.valid) continue;
+      const tr = document.createElement('tr');
+      if (dep.settled) tr.className = 'is-settled';
+
+      // Institution & status
+      const tdInst = document.createElement('td');
+      const wrap = createEl('div', 'deposit-inst-cell');
+      const top = createEl('div', 'deposit-inst-top');
+      top.appendChild(createEl('span', `deposit-status-dot is-${status}`));
+      top.appendChild(createEl('strong', '', dep.institution));
+      top.appendChild(createEl('span', 'curr-badge', dep.currency));
+      const pName = getPersonName(dep.personId);
+      if (pName) top.appendChild(createEl('span', 'person-badge', pName));
+      wrap.appendChild(top);
+      const pillCls = dep.settled
+        ? 'is-paid'
+        : status === 'matured_pending' || status === 'due_today'
+        ? 'is-overdue'
+        : status === 'maturing_soon'
+        ? 'is-due-soon'
+        : 'is-upcoming';
+      const statusRow = createEl('div', 'deposit-inst-top');
+      statusRow.appendChild(createEl('span', `urgency-pill ${pillCls}`, label));
+      if (dep.passiveType !== 'time_deposit') statusRow.appendChild(createEl('span', 'tag-remind', getPassiveTypeName(dep.passiveType)));
+      wrap.appendChild(statusRow);
+      if (dep.note) wrap.appendChild(createEl('span', 'deposit-note-sub', dep.note));
+      tdInst.appendChild(wrap);
+      tr.appendChild(tdInst);
+
+      // Start date
+      tr.appendChild(createEl('td', 'tabular', dep.startDate));
+
+      // End date + days + progress
+      const tdEnd = document.createElement('td', '');
+      tdEnd.appendChild(createEl('div', 'tabular', dep.endDate));
+      tdEnd.appendChild(createEl('div', 'deposit-note-sub tabular', `${metrics.days} 天 · ${metrics.basis}天制`));
+      const track = createEl('div', 'deposit-progress-track');
+      const fill = createEl('div', `deposit-progress-fill${dep.settled ? ' is-done' : urgent ? ' is-urgent' : ''}`);
+      fill.style.width = `${dep.settled ? 100 : Math.min(100, Math.max(0, metrics.progressPct || 0))}%`;
+      track.appendChild(fill);
+      tdEnd.appendChild(track);
+      tr.appendChild(tdEnd);
+
+      // Rate
+      tr.appendChild(createEl('td', 'num-col', `${Number(dep.annualRatePercent).toFixed(2)}%`));
+
+      // Principal
+      tr.appendChild(createEl('td', 'num-col', formatMoney(dep.principalCents, dep.currency)));
+
+      // Interest
+      const intCents = dep.settled && Number.isSafeInteger(dep.settledInterestCents) ? dep.settledInterestCents : metrics.interestCents;
+      const tdInt = createEl('td', 'num-col', formatMoney(intCents, dep.currency));
+      tdInt.style.color = 'var(--income)';
+      tdInt.style.fontWeight = '700';
+      tr.appendChild(tdInt);
+
+      // Maturity
+      const matCents = dep.principalCents + intCents;
+      const tdMat = createEl('td', 'num-col', formatMoney(matCents, dep.currency));
+      tdMat.style.fontWeight = '700';
+      tr.appendChild(tdMat);
+
+      // Actions
+      const tdAct = document.createElement('td', 'num-col');
+      const actWrap = createEl('div', 'deposit-actions');
+      if (ui.confirmDeletePassiveId === dep.id) {
+        const yesBtn = createEl('button', 'btn-danger', '確認刪除');
+        yesBtn.type = 'button';
+        yesBtn.addEventListener('click', () => deletePassiveIncome(dep.id));
+        const noBtn = createEl('button', 'row-btn', '取消');
+        noBtn.type = 'button';
+        noBtn.addEventListener('click', () => { ui.confirmDeletePassiveId = null; renderPassiveView(); });
+        actWrap.appendChild(yesBtn);
+        actWrap.appendChild(noBtn);
+      } else {
+        if (dep.settled) {
+          const reopenBtn = createEl('button', 'row-btn', '恢復進行中');
+          reopenBtn.type = 'button';
+          reopenBtn.addEventListener('click', () => reopenDeposit(dep.id));
+          actWrap.appendChild(reopenBtn);
+        } else {
+          const settleBtn = createEl('button', 'fill-bill-btn', '標記到期');
+          settleBtn.type = 'button';
+          settleBtn.addEventListener('click', () => openSettleDepositModal(dep.id));
+          actWrap.appendChild(settleBtn);
+        }
+        const editBtn = createEl('button', 'row-btn', '編輯');
+        editBtn.type = 'button';
+        editBtn.addEventListener('click', () => startEditPassive(dep.id));
+        const renewBtn = createEl('button', 'row-btn', '續期');
+        renewBtn.type = 'button';
+        renewBtn.addEventListener('click', () => startRenewDeposit(dep));
+        const delBtn = createEl('button', 'row-btn danger', '刪除');
+        delBtn.type = 'button';
+        delBtn.addEventListener('click', () => { ui.confirmDeletePassiveId = dep.id; renderPassiveView(); });
+        actWrap.appendChild(editBtn);
+        actWrap.appendChild(renewBtn);
+        actWrap.appendChild(delBtn);
+      }
+      tdAct.appendChild(actWrap);
+      tr.appendChild(tdAct);
+      tbody.appendChild(tr);
+    }
+
+    table.appendChild(tbody);
+    container.appendChild(table);
+  }
+
   function renderCurrentView() {
     updateRecurringTabBadge();
+    renderReminderCenter();
     renderCalendar();
     if (ui.activeTab === 'daily') renderDailyView();
     else if (ui.activeTab === 'summary') renderSummaryView();
-    else renderRecurringView();
+    else if (ui.activeTab === 'recurring') renderRecurringView();
+    else renderPassiveView();
   }
 
   // =========================================================
@@ -2133,7 +3267,7 @@
 
   function switchTab(tab) {
     ui.activeTab = tab;
-    ['daily', 'summary', 'recurring'].forEach((t) => {
+    ['daily', 'summary', 'recurring', 'passive'].forEach((t) => {
       const btn = document.getElementById(`tab-${t}`);
       const sec = document.getElementById(`view-${t}`);
       const active = t === tab;
@@ -2489,6 +3623,7 @@
     input.value = '';
     document.getElementById('custom-person-creator').hidden = true;
     renderPersonChips();
+    populatePassivePersonSelect();
     renderCurrentView();
   }
 
@@ -2537,7 +3672,7 @@
   function closeModal(id) { document.getElementById(id).hidden = true; }
 
   function handleDemoRequest() {
-    if (state.transactions.length > 0 || state.recurringRules.length > 0) {
+    if (state.transactions.length > 0 || state.recurringRules.length > 0 || (state.passiveIncomes || []).length > 0) {
       openModal('modal-demo');
       return;
     }
@@ -2549,14 +3684,16 @@
     if (mode === 'merge') {
       state.transactions = [...state.transactions, ...demo.transactions];
       state.recurringRules = [...state.recurringRules, ...demo.recurringRules];
+      state.passiveIncomes = [...(state.passiveIncomes || []), ...(demo.passiveIncomes || [])];
     } else {
       state.transactions = demo.transactions;
       state.recurringRules = demo.recurringRules;
+      state.passiveIncomes = demo.passiveIncomes || [];
     }
     saveState();
     closeModal('modal-demo');
     renderCurrentView();
-    showToast(`${mode === 'merge' ? '已合併加入' : '已載入'} ${demo.transactions.length} 筆單次紀錄及 ${demo.recurringRules.length} 項固定收支`);
+    showToast(`${mode === 'merge' ? '已合併加入' : '已載入'} ${demo.transactions.length} 筆單次紀錄、${demo.recurringRules.length} 項固定收支及 ${(demo.passiveIncomes || []).length} 筆定期存款`);
   }
 
   function openFxModal() {
@@ -2656,6 +3793,25 @@
     document.getElementById('tab-daily').addEventListener('click', () => switchTab('daily'));
     document.getElementById('tab-summary').addEventListener('click', () => switchTab('summary'));
     document.getElementById('tab-recurring').addEventListener('click', () => switchTab('recurring'));
+    document.getElementById('tab-passive').addEventListener('click', () => switchTab('passive'));
+
+    // Global reminder center & daily maturity banner
+    document.getElementById('alert-monthly-bills').addEventListener('click', () => {
+      ui.billsYear = todayDateObj.getFullYear();
+      ui.billsMonth = todayDateObj.getMonth();
+      ui.billsFilter = 'unpaid';
+      switchTab('recurring');
+      const sec = document.getElementById('monthly-bills-section');
+      if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+    document.getElementById('alert-deposit-maturity').addEventListener('click', () => {
+      ui.passiveFilter = 'urgent';
+      switchTab('passive');
+    });
+    document.getElementById('daily-maturity-banner').addEventListener('click', () => {
+      ui.passiveFilter = 'urgent';
+      switchTab('passive');
+    });
 
     document.getElementById('btn-prev-month').addEventListener('click', () => {
       const dt = new Date(ui.calYear, ui.calMonth - 1, 1);
@@ -2680,7 +3836,7 @@
       switchTab('recurring');
     });
 
-    // Bills month stepper
+    // Bills month stepper, filters & reminder lead time
     document.getElementById('bills-prev-month').addEventListener('click', () => {
       const dt = new Date(ui.billsYear, ui.billsMonth - 1, 1);
       ui.billsYear = dt.getFullYear(); ui.billsMonth = dt.getMonth(); renderMonthlyBillsChecklist();
@@ -2688,6 +3844,28 @@
     document.getElementById('bills-next-month').addEventListener('click', () => {
       const dt = new Date(ui.billsYear, ui.billsMonth + 1, 1);
       ui.billsYear = dt.getFullYear(); ui.billsMonth = dt.getMonth(); renderMonthlyBillsChecklist();
+    });
+    document.querySelectorAll('[data-bills-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        ui.billsFilter = btn.dataset.billsFilter;
+        renderMonthlyBillsChecklist();
+      });
+    });
+    document.getElementById('bill-reminder-days').addEventListener('change', (e) => {
+      const v = Number(e.target.value);
+      if (!state.reminderSettings) state.reminderSettings = { ...DEFAULT_REMINDER_SETTINGS };
+      state.reminderSettings.billLeadDays = Number.isInteger(v) && v >= 0 && v <= 31 ? v : DEFAULT_REMINDER_SETTINGS.billLeadDays;
+      saveState();
+      renderCurrentView();
+      showToast(`已更新待繳支出提醒天數`);
+    });
+    document.getElementById('btn-add-monthly-bill').addEventListener('click', () => {
+      openNewRecurringForm();
+      ui.formType = 'expense';
+      ui.formCategoryId = 'credit_card';
+      ui.recFreq = 'monthly';
+      ui.recEndType = 'never';
+      renderFormState();
     });
 
     // Entry form
@@ -3002,6 +4180,52 @@
     document.getElementById('btn-demo-merge').addEventListener('click', () => loadDemoData('merge'));
     document.getElementById('btn-demo-replace').addEventListener('click', () => loadDemoData('replace'));
     document.getElementById('btn-export-csv').addEventListener('click', handleExportCsv);
+    document.getElementById('btn-export-passive-csv-modal').addEventListener('click', handleExportPassiveCsv);
+
+    // Passive income tab controls
+    document.getElementById('btn-toggle-passive-form').addEventListener('click', () => {
+      if (ui.passiveFormOpen && !ui.editingPassiveId) closePassiveForm();
+      else openNewPassiveForm();
+    });
+    document.getElementById('btn-cancel-passive-edit').addEventListener('click', closePassiveForm);
+    document.getElementById('btn-export-passive-csv').addEventListener('click', handleExportPassiveCsv);
+    document.getElementById('passive-default-remind-days').addEventListener('change', (e) => {
+      const v = Number(e.target.value);
+      if (!state.reminderSettings) state.reminderSettings = { ...DEFAULT_REMINDER_SETTINGS };
+      state.reminderSettings.depositLeadDays = Number.isInteger(v) && v >= 0 && v <= 90 ? v : DEFAULT_REMINDER_SETTINGS.depositLeadDays;
+      saveState();
+      renderCurrentView();
+      showToast('已更新定存預設到期提醒天數');
+    });
+    document.querySelectorAll('[data-passive-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        ui.passiveFilter = btn.dataset.passiveFilter;
+        renderPassiveView();
+      });
+    });
+    ['passive-start-date', 'passive-end-date', 'passive-currency', 'passive-principal', 'passive-rate', 'passive-day-basis'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.addEventListener('input', renderPassiveCalcPreview);
+      el.addEventListener('change', renderPassiveCalcPreview);
+    });
+    document.querySelectorAll('[data-deposit-tenure]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const s = document.getElementById('passive-start-date').value || todayStr;
+        const code = btn.dataset.depositTenure;
+        const months = code === '1m' ? 1 : code === '3m' ? 3 : code === '6m' ? 6 : 12;
+        document.getElementById('passive-end-date').value = addMonthsToDateStr(s, months);
+        renderPassiveCalcPreview();
+      });
+    });
+    document.querySelectorAll('[data-remind-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.getElementById('passive-remind-days').value = btn.dataset.remindPreset;
+      });
+    });
+    document.getElementById('passive-form').addEventListener('submit', handlePassiveFormSubmit);
+    document.getElementById('btn-settle-confirm').addEventListener('click', () => confirmSettleDeposit({ renewAfter: false }));
+    document.getElementById('btn-settle-and-renew').addEventListener('click', () => confirmSettleDeposit({ renewAfter: true }));
     document.getElementById('btn-export-json').addEventListener('click', handleExportJson);
     document.getElementById('input-import-json').addEventListener('change', handleImportJson);
 
@@ -3016,10 +4240,11 @@
     document.getElementById('btn-clear-all-yes').addEventListener('click', () => {
       state.transactions = [];
       state.recurringRules = [];
+      state.passiveIncomes = [];
       saveState();
       document.getElementById('clear-all-confirm').hidden = true;
       document.getElementById('btn-clear-all-step1').hidden = false;
-      setExportFeedback('已清空全部紀錄與固定收支設定。');
+      setExportFeedback('已清空全部紀錄、固定收支設定與定期存款。');
       renderCurrentView();
       showToast('已清空全部紀錄');
     });

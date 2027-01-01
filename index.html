@@ -42,7 +42,7 @@
               <line x1="12" y1="20" x2="12" y2="4"></line>
               <line x1="6" y1="20" x2="6" y2="14"></line>
             </svg>
-            <span>月度統計與紀錄</span>
+            <span>月度統計</span>
           </button>
           <button type="button" id="tab-recurring" class="tab-btn" aria-selected="false" data-tab="recurring">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -53,6 +53,18 @@
             </svg>
             <span>固定收支</span>
             <span id="recurring-tab-count" class="tab-count tabular">0</span>
+            <span id="recurring-alert-dot" class="tab-alert-dot" hidden aria-hidden="true"></span>
+          </button>
+          <button type="button" id="tab-passive" class="tab-btn" aria-selected="false" data-tab="passive">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 21h18"></path>
+              <path d="M5 21V7l7-4 7 4v14"></path>
+              <path d="M9 12h6"></path>
+              <path d="M9 16h6"></path>
+            </svg>
+            <span>被動收入</span>
+            <span id="passive-tab-count" class="tab-count tabular">0</span>
+            <span id="passive-alert-dot" class="tab-alert-dot" hidden aria-hidden="true"></span>
           </button>
         </nav>
 
@@ -106,6 +118,12 @@
     </header>
 
     <main class="main-container">
+      <!-- Global Reminder Center -->
+      <section id="reminder-center" class="reminder-center" aria-label="重要提示" hidden>
+        <button type="button" id="alert-monthly-bills" class="reminder-strip is-bills" hidden></button>
+        <button type="button" id="alert-deposit-maturity" class="reminder-strip is-deposit" hidden></button>
+      </section>
+
       <!-- Tab 1: Daily View -->
       <section id="view-daily" class="view-section is-active" aria-labelledby="tab-daily">
         <div class="daily-layout">
@@ -139,6 +157,7 @@
                 <span class="legend-item"><i class="dot dot-income"></i>有收入</span>
                 <span class="legend-item"><i class="dot dot-expense"></i>有支出</span>
                 <span class="legend-item"><i class="dot dot-pending"></i>待填／待繳</span>
+                <span class="legend-item"><i class="dot dot-maturity"></i>定存到期</span>
                 <span class="legend-month-count" id="calendar-month-count">本月 0 筆</span>
               </div>
             </section>
@@ -371,6 +390,8 @@
 
             <!-- Pending Bills Banner -->
             <button type="button" id="daily-pending-banner" class="pending-banner" hidden></button>
+            <!-- Deposit Maturity Banner -->
+            <button type="button" id="daily-maturity-banner" class="maturity-banner" hidden></button>
 
             <!-- Daily KPI Strip -->
             <div class="kpi-strip">
@@ -565,27 +586,42 @@
             </div>
           </div>
 
-          <!-- Monthly Pending / Variable Bills Checklist -->
-          <section id="monthly-bills-section" class="panel ledger-panel" aria-label="本月待處理帳單">
-            <div class="ledger-header">
+          <!-- Monthly Unpaid Expenses Reminder Checklist -->
+          <section id="monthly-bills-section" class="panel ledger-panel" aria-label="每月待繳支出提示清單">
+            <div class="ledger-header vertical-mobile">
               <div class="ledger-title-wrap">
-                <h3 class="panel-title">本月待處理帳單（待填／待繳）</h3>
+                <h3 class="panel-title">每月待繳支出提示清單</h3>
                 <span id="monthly-bills-count" class="count-badge tabular">0 筆</span>
               </div>
-              <div class="month-stepper">
-                <button type="button" id="bills-prev-month" class="icon-btn subtle" aria-label="上個月">
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <polyline points="15 18 9 12 15 6"></polyline>
-                  </svg>
-                </button>
-                <span id="monthly-bills-month-label" class="summary-month-label tabular">2027年 1月</span>
-                <button type="button" id="bills-next-month" class="icon-btn subtle" aria-label="下個月">
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <polyline points="9 18 15 12 9 6"></polyline>
-                  </svg>
-                </button>
+              <div class="bills-header-controls">
+                <div class="filter-pills" role="group" aria-label="篩選繳費狀態">
+                  <button type="button" id="bills-filter-all" class="filter-pill is-active" data-bills-filter="all">全部</button>
+                  <button type="button" id="bills-filter-unpaid" class="filter-pill" data-bills-filter="unpaid">僅看待繳</button>
+                  <button type="button" id="bills-filter-paid" class="filter-pill" data-bills-filter="paid">僅看已繳</button>
+                </div>
+                <select id="bill-reminder-days" class="select-input compact" aria-label="待繳支出提前提醒天數">
+                  <option value="3">提前 3 天提醒</option>
+                  <option value="7" selected>提前 7 天提醒</option>
+                  <option value="14">提前 14 天提醒</option>
+                  <option value="31">當月全部提示</option>
+                </select>
+                <div class="month-stepper">
+                  <button type="button" id="bills-prev-month" class="icon-btn subtle" aria-label="上個月">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polyline points="15 18 9 12 15 6"></polyline>
+                    </svg>
+                  </button>
+                  <span id="monthly-bills-month-label" class="summary-month-label tabular">2027年 1月</span>
+                  <button type="button" id="bills-next-month" class="icon-btn subtle" aria-label="下個月">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polyline points="9 18 15 12 9 6"></polyline>
+                    </svg>
+                  </button>
+                </div>
+                <button type="button" id="btn-add-monthly-bill" class="btn-secondary compact-btn">+ 新增每月待繳支出</button>
               </div>
             </div>
+            <div id="monthly-bills-summary" class="bills-summary-bar tabular" hidden></div>
             <div id="monthly-bills-list" class="bills-checklist"></div>
           </section>
 
@@ -594,6 +630,191 @@
               <h3 class="panel-title">全部固定項目規則</h3>
             </div>
             <div id="recurring-rules-list" class="rec-rules-list"></div>
+          </section>
+        </div>
+      </section>
+
+      <!-- Tab 4: Passive Income & Time Deposits -->
+      <section id="view-passive" class="view-section" aria-labelledby="tab-passive" hidden>
+        <div class="summary-stack">
+          <div class="panel rec-header-bar">
+            <div class="rec-header-left">
+              <h2 class="panel-title">被動收入與定期存款管理</h2>
+              <div class="rec-stats-row tabular">
+                <span id="passive-stats-active" class="status-pill is-active">進行中 0</span>
+                <span id="passive-stats-soon" class="status-pill is-upcoming">即將到期 0</span>
+                <span id="passive-stats-settled" class="status-pill is-ended">已完結 0</span>
+              </div>
+            </div>
+            <div class="rec-header-right">
+              <div class="filter-pills" role="group" aria-label="篩選定存狀態">
+                <button type="button" class="filter-pill is-active" data-passive-filter="all">全部</button>
+                <button type="button" class="filter-pill" data-passive-filter="active">進行中</button>
+                <button type="button" class="filter-pill" data-passive-filter="urgent">即將／已到期</button>
+                <button type="button" class="filter-pill" data-passive-filter="settled">已完結</button>
+              </div>
+              <select id="passive-default-remind-days" class="select-input compact" aria-label="預設到期前提醒天數">
+                <option value="3">預設提前 3 天</option>
+                <option value="7">預設提前 7 天</option>
+                <option value="14" selected>預設提前 14 天</option>
+                <option value="30">預設提前 30 天</option>
+              </select>
+              <button type="button" id="btn-export-passive-csv" class="btn-secondary compact-btn">匯出定存 CSV</button>
+              <button type="button" id="btn-toggle-passive-form" class="btn-primary compact-btn">+ 新增定期存款</button>
+            </div>
+          </div>
+
+          <!-- Urgent Maturity Alerts Panel -->
+          <section id="passive-alerts-panel" class="panel maturity-alert-panel" aria-label="定存到期提醒" hidden>
+            <div class="panel-header-row">
+              <h3 class="panel-title">定存到期前提醒</h3>
+            </div>
+            <div id="passive-alerts-list" class="maturity-alert-list"></div>
+          </section>
+
+          <!-- Passive KPI Strip -->
+          <div class="kpi-strip">
+            <article class="panel kpi-card">
+              <div class="kpi-label"><span class="dot dot-maturity" aria-hidden="true"></span>進行中總本金</div>
+              <div id="passive-kpi-principal" class="kpi-values tabular"></div>
+            </article>
+            <article class="panel kpi-card">
+              <div class="kpi-label"><span class="dot dot-income" aria-hidden="true"></span>預計總利息</div>
+              <div id="passive-kpi-interest" class="kpi-values tabular"></div>
+            </article>
+            <article class="panel kpi-card">
+              <div class="kpi-label">到期預計總金額</div>
+              <div id="passive-kpi-maturity" class="kpi-values tabular"></div>
+            </article>
+          </div>
+
+          <!-- Collapsible Add / Edit Form -->
+          <section id="passive-form-panel" class="panel form-panel" aria-label="新增或編輯定期存款" hidden>
+            <div class="form-panel-header">
+              <h3 id="passive-form-title" class="panel-title">新增定期存款 / 被動收入</h3>
+              <button type="button" id="btn-cancel-passive-edit" class="text-btn">取消 / 收起</button>
+            </div>
+            <form id="passive-form" novalidate>
+              <div class="passive-form-grid">
+                <div class="form-field">
+                  <label for="passive-institution" class="field-label">銀行／機構</label>
+                  <input type="text" id="passive-institution" class="text-input" maxlength="40" placeholder="例如：HSBC、中銀香港、恒生銀行、ZA Bank" required />
+                </div>
+                <div class="form-field">
+                  <label for="passive-type" class="field-label">類型</label>
+                  <select id="passive-type" class="select-input">
+                    <option value="time_deposit">定期存款</option>
+                    <option value="bond">債券／票據</option>
+                    <option value="dividend">股息／基金</option>
+                    <option value="other">其他被動收入</option>
+                  </select>
+                </div>
+                <div class="form-field">
+                  <label for="passive-person" class="field-label">所屬對象 <span class="optional-tag">選填</span></label>
+                  <select id="passive-person" class="select-input">
+                    <option value="">不標記</option>
+                  </select>
+                </div>
+
+                <div class="form-field">
+                  <label for="passive-start-date" class="field-label">開始日期（起息日）</label>
+                  <input type="date" id="passive-start-date" class="text-input tabular" required />
+                </div>
+                <div class="form-field">
+                  <label for="passive-end-date" class="field-label">結束日期（到期日）</label>
+                  <input type="date" id="passive-end-date" class="text-input tabular" required />
+                  <div class="preset-row">
+                    <button type="button" class="preset-chip" data-deposit-tenure="1m">1 個月</button>
+                    <button type="button" class="preset-chip" data-deposit-tenure="3m">3 個月</button>
+                    <button type="button" class="preset-chip" data-deposit-tenure="6m">6 個月</button>
+                    <button type="button" class="preset-chip" data-deposit-tenure="12m">12 個月</button>
+                  </div>
+                </div>
+                <div class="form-field">
+                  <label for="passive-currency" class="field-label">貨幣</label>
+                  <select id="passive-currency" class="select-input">
+                    <option value="HKD">HKD 港幣</option>
+                    <option value="CNY">CNY 人民幣</option>
+                    <option value="USD">USD 美元</option>
+                    <option value="JPY">JPY 日圓</option>
+                    <option value="TWD">TWD 新台幣</option>
+                    <option value="GBP">GBP 英鎊</option>
+                    <option value="EUR">EUR 歐元</option>
+                  </select>
+                </div>
+
+                <div class="form-field">
+                  <label for="passive-principal" class="field-label">本金金額</label>
+                  <input type="text" id="passive-principal" class="text-input tabular" inputmode="decimal" autocomplete="off" placeholder="511575.00" required />
+                </div>
+                <div class="form-field">
+                  <label for="passive-rate" class="field-label">年利率（%）</label>
+                  <input type="text" id="passive-rate" class="text-input tabular" inputmode="decimal" autocomplete="off" placeholder="3.15" required />
+                </div>
+                <div class="form-field">
+                  <label for="passive-day-basis" class="field-label">計息基準</label>
+                  <select id="passive-day-basis" class="select-input">
+                    <option value="365">實際天數 ÷ 365（港幣常見）</option>
+                    <option value="360">實際天數 ÷ 360（美元／人民幣常見）</option>
+                  </select>
+                </div>
+
+                <div class="form-field">
+                  <label for="passive-remind-days" class="field-label">到期前幾天提醒</label>
+                  <input type="number" id="passive-remind-days" class="text-input tabular" min="0" max="365" value="14" />
+                  <div class="preset-row">
+                    <button type="button" class="preset-chip" data-remind-preset="3">3 天</button>
+                    <button type="button" class="preset-chip" data-remind-preset="7">7 天</button>
+                    <button type="button" class="preset-chip" data-remind-preset="14">14 天</button>
+                    <button type="button" class="preset-chip" data-remind-preset="30">30 天</button>
+                  </div>
+                </div>
+                <div class="form-field passive-span-2">
+                  <label for="passive-note" class="field-label">備註 <span class="optional-tag">選填</span></label>
+                  <input type="text" id="passive-note" class="text-input" maxlength="120" placeholder="例如：新資金優惠、自動轉存或到期轉出" />
+                </div>
+              </div>
+
+              <!-- Live Auto-Calculation Preview -->
+              <div id="passive-calc-preview" class="calc-preview-panel">
+                <div class="calc-preview-grid tabular">
+                  <div class="calc-metric">
+                    <span class="calc-metric-label">實際存期</span>
+                    <strong id="calc-days" class="calc-metric-value">—</strong>
+                  </div>
+                  <div class="calc-metric">
+                    <span class="calc-metric-label">計息公式</span>
+                    <strong id="calc-formula" class="calc-metric-value calc-formula-text">本金 × 利率 × 天數 ÷ 基準</strong>
+                  </div>
+                  <div class="calc-metric">
+                    <span class="calc-metric-label">預計利息</span>
+                    <strong id="calc-interest" class="calc-metric-value is-income">—</strong>
+                  </div>
+                  <div class="calc-metric">
+                    <span class="calc-metric-label">到期後金額</span>
+                    <strong id="calc-maturity" class="calc-metric-value">—</strong>
+                  </div>
+                </div>
+                <p id="calc-hkd-hint" class="field-hint tabular" style="margin-top:6px;" hidden></p>
+              </div>
+
+              <p id="passive-form-error" class="form-error" role="alert" hidden></p>
+              <div class="passive-form-actions">
+                <button type="submit" id="passive-submit" class="btn-primary">儲存定存紀錄</button>
+              </div>
+            </form>
+          </section>
+
+          <!-- Spreadsheet-Style Table -->
+          <section class="panel ledger-panel" aria-label="定期存款與被動收入明細">
+            <div class="ledger-header">
+              <div class="ledger-title-wrap">
+                <h3 class="panel-title">定存／被動收入明細</h3>
+                <span id="passive-count-badge" class="count-badge tabular">0 筆</span>
+              </div>
+              <span class="subtle-note">綠燈進行中 · 琥珀即將到期 · 紅燈已到期未處理</span>
+            </div>
+            <div id="passive-list-container" class="passive-table-wrap"></div>
           </section>
         </div>
       </section>
@@ -790,8 +1011,15 @@
         </div>
         <div class="action-block">
           <div>
+            <h3 class="action-title">匯出定期存款／被動收入（CSV）</h3>
+            <p class="action-desc">包含銀行機構、起息與到期日、存期、年利率、本金、預計利息與到期後金額。</p>
+          </div>
+          <button type="button" id="btn-export-passive-csv-modal" class="btn-secondary">匯出定存 CSV</button>
+        </div>
+        <div class="action-block">
+          <div>
             <h3 class="action-title">匯出完整備份（JSON）</h3>
-            <p class="action-desc">包含所有單次紀錄、固定收支規則、自訂分類與參考匯率設定。</p>
+            <p class="action-desc">包含所有單次紀錄、固定收支規則、定期存款與提醒設定、自訂分類／對象及參考匯率。</p>
           </div>
           <button type="button" id="btn-export-json" class="btn-secondary">匯出 JSON</button>
         </div>
@@ -838,6 +1066,38 @@
         <div class="modal-footer-right">
           <button type="button" id="btn-demo-merge" class="btn-secondary">合併加入</button>
           <button type="button" id="btn-demo-replace" class="btn-primary">取代現有資料</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settle / Maturity Deposit Modal -->
+  <div id="modal-settle-deposit" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-settle-deposit-title" hidden>
+    <div class="modal-card compact-modal">
+      <div class="modal-header">
+        <h2 id="modal-settle-deposit-title" class="panel-title">確認定存到期處理</h2>
+        <button type="button" class="icon-btn subtle" data-close-modal="modal-settle-deposit" aria-label="關閉">✕</button>
+      </div>
+      <div class="modal-body stack-md">
+        <div id="settle-deposit-summary" class="settle-summary-box tabular"></div>
+        <div class="form-field" style="margin-bottom:0;">
+          <label for="settle-actual-interest" class="field-label">實際入帳利息金額</label>
+          <div class="amount-input-wrap">
+            <span id="settle-interest-prefix" class="amount-prefix">HK$</span>
+            <input type="text" id="settle-actual-interest" class="text-input amount-input tabular" inputmode="decimal" autocomplete="off" placeholder="0.00" />
+          </div>
+        </div>
+        <label class="rec-checkbox-item">
+          <input type="checkbox" id="settle-record-income" checked />
+          <span id="settle-record-income-label">同時將利息記入收入帳目（分類：定期利息／被動收入）</span>
+        </label>
+        <p id="settle-deposit-error" class="form-error" role="alert" hidden></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn-secondary" data-close-modal="modal-settle-deposit">取消</button>
+        <div class="modal-footer-right">
+          <button type="button" id="btn-settle-and-renew" class="btn-secondary">確認並續期新定存</button>
+          <button type="button" id="btn-settle-confirm" class="btn-primary">確認到期完成</button>
         </div>
       </div>
     </div>
