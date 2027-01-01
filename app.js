@@ -1043,6 +1043,21 @@
       .map(([date, price]) => ({ date, price }));
   }
 
+  function normalizeValuationHistory(rawHistory) {
+    if (!Array.isArray(rawHistory)) return [];
+    const map = new Map();
+    for (const entry of rawHistory) {
+      if (!entry || !parseLocalDate(entry.date)) continue;
+      const valueCents = Number(entry.valueCents);
+      if (!Number.isSafeInteger(valueCents) || valueCents <= 0) continue;
+      const source = typeof entry.source === 'string' ? entry.source.trim().slice(0, 40) : '';
+      map.set(entry.date, { date: entry.date, valueCents, source });
+    }
+    return Array.from(map.values())
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .slice(-60);
+  }
+
   function calculateAssetMetrics(asset) {
     if (!asset || typeof asset !== 'object') {
       return { grossValueCents: 0, liabilityCents: 0, netValueCents: 0, costCents: 0, pnlCents: null, pnlPct: null, hasCostBasis: false };
@@ -1096,7 +1111,31 @@
       const netValueCents = grossValueCents - liabilityCents;
       const pnlCents = grossValueCents - costCents;
       const pnlPct = costCents > 0 ? (pnlCents / costCents) * 100 : null;
-      return { grossValueCents, liabilityCents, netValueCents, costCents, pnlCents, pnlPct, hasCostBasis: true };
+      const history = normalizeValuationHistory(asset.valuationHistory);
+      let prevValuationCents = null;
+      let prevValuationDate = null;
+      let valuationChangeCents = null;
+      let valuationChangePct = null;
+      if (history.length >= 2) {
+        const prev = history[history.length - 2];
+        prevValuationCents = prev.valueCents;
+        prevValuationDate = prev.date;
+        valuationChangeCents = grossValueCents - prev.valueCents;
+        valuationChangePct = prev.valueCents > 0 ? (valuationChangeCents / prev.valueCents) * 100 : null;
+      }
+      return {
+        grossValueCents,
+        liabilityCents,
+        netValueCents,
+        costCents,
+        pnlCents,
+        pnlPct,
+        hasCostBasis: true,
+        prevValuationCents,
+        prevValuationDate,
+        valuationChangeCents,
+        valuationChangePct,
+      };
     }
     // other
     const grossValueCents = Number.isSafeInteger(asset.currentValueCents) && asset.currentValueCents >= 0 ? asset.currentValueCents : 0;
@@ -1125,6 +1164,49 @@
       closePrice: latest ? latest.price : rounded,
       closePriceDate: latest ? latest.date : priceDateStr,
       priceHistory: nextHistory,
+      updatedAt: Date.now(),
+    };
+  }
+
+  function applyPropertyValuationUpdate(asset, newValueCents, valuationDateStr, valuationSource = '', newMortgageCents = null) {
+    const valCents = Math.round(Number(newValueCents));
+    const source = typeof valuationSource === 'string' ? valuationSource.trim().slice(0, 40) : '';
+    const existing = normalizeValuationHistory(asset.valuationHistory);
+    const map = new Map(existing.map((h) => [h.date, h]));
+    if (
+      asset.valuationDate &&
+      parseLocalDate(asset.valuationDate) &&
+      !map.has(asset.valuationDate) &&
+      Number.isSafeInteger(asset.currentValueCents) &&
+      asset.currentValueCents > 0
+    ) {
+      map.set(asset.valuationDate, {
+        date: asset.valuationDate,
+        valueCents: asset.currentValueCents,
+        source: typeof asset.valuationSource === 'string' ? asset.valuationSource.trim().slice(0, 40) : '',
+      });
+    }
+    if (valuationDateStr && parseLocalDate(valuationDateStr) && Number.isSafeInteger(valCents) && valCents > 0) {
+      map.set(valuationDateStr, { date: valuationDateStr, valueCents: valCents, source });
+    }
+    const nextHistory = Array.from(map.values())
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .slice(-60);
+    const latest = nextHistory.length > 0 ? nextHistory[nextHistory.length - 1] : null;
+    const nextMortgage =
+      newMortgageCents !== null && newMortgageCents !== undefined && Number.isSafeInteger(newMortgageCents) && newMortgageCents >= 0
+        ? newMortgageCents
+        : Number.isSafeInteger(asset.mortgageCents) && asset.mortgageCents >= 0
+        ? asset.mortgageCents
+        : 0;
+
+    return {
+      ...asset,
+      currentValueCents: latest ? latest.valueCents : valCents,
+      valuationDate: latest ? latest.date : (valuationDateStr || ''),
+      valuationSource: latest ? latest.source : source,
+      valuationHistory: nextHistory,
+      mortgageCents: nextMortgage,
       updatedAt: Date.now(),
     };
   }
@@ -1348,6 +1430,12 @@
       if (!Number.isSafeInteger(costCents) || costCents <= 0) return { valid: false, error: `第 ${index + 1} 項房產買入成本必須大於 0。` };
       if (!Number.isSafeInteger(cv) || cv <= 0) return { valid: false, error: `第 ${index + 1} 項房產估算總值必須大於 0。` };
       if (!Number.isSafeInteger(mort) || mort < 0) return { valid: false, error: `第 ${index + 1} 項房產尚欠按揭金額無效。` };
+      const valuationDate = typeof item.valuationDate === 'string' && parseLocalDate(item.valuationDate) ? item.valuationDate : '';
+      const valuationSource = typeof item.valuationSource === 'string' ? item.valuationSource.trim().slice(0, 40) : '';
+      const valuationHistory = normalizeValuationHistory(item.valuationHistory);
+      if (valuationHistory.length === 0 && valuationDate) {
+        valuationHistory.push({ date: valuationDate, valueCents: cv, source: valuationSource });
+      }
       return {
         valid: true,
         item: {
@@ -1356,6 +1444,9 @@
           costCents,
           currentValueCents: cv,
           mortgageCents: mort,
+          valuationDate,
+          valuationSource,
+          valuationHistory,
         },
       };
     }
@@ -1379,7 +1470,7 @@
   }
 
   function generateAssetsCsv(assets, passiveIncomes = [], ratesToHKD = DEFAULT_RATES_TO_HKD, personLookupFn = null, opts = DEFAULT_ASSET_SETTINGS) {
-    const header = ['資產類別', '名稱', '銀行／代號／細項', '是否銀行', '買入日期', '股數', '買入價／成本', '收市價／現值', '收市日期', '尚欠按揭', '淨值', '未實現盈虧', '盈虧率(%)', '貨幣', '折算港幣(參考)', '對象', '備註'];
+    const header = ['資產類別', '名稱', '銀行／代號／細項', '是否銀行', '買入日期', '股數', '買入價／成本', '收市價／現值', '收市／估值日期', '尚欠按揭', '淨值', '未實現盈虧', '盈虧率(%)', '貨幣', '折算港幣(參考)', '對象', '備註'];
     const rows = [header.map(escapeCsvField).join(',')];
 
     for (const a of assets || []) {
@@ -1410,10 +1501,11 @@
         valueStr = String(a.closePrice);
         closeDate = a.closePriceDate || '';
       } else if (a.assetType === 'property') {
-        detail = '房地產';
+        detail = a.valuationSource || '房地產';
         buyDate = a.buyDate || '';
         costStr = (a.costCents / 100).toFixed(2);
         valueStr = (a.currentValueCents / 100).toFixed(2);
+        closeDate = a.valuationDate || '';
         mortStr = a.mortgageCents > 0 ? (a.mortgageCents / 100).toFixed(2) : '0.00';
       } else {
         detail = getOtherAssetCategoryName(a.otherCategory);
@@ -1857,6 +1949,12 @@
         costCents: 680000000,
         currentValueCents: 720000000,
         mortgageCents: 310000000,
+        valuationDate: anchorDateStr,
+        valuationSource: '匯豐估價',
+        valuationHistory: [
+          { date: addDays(anchorDateStr, -90), valueCents: 705000000, source: '匯豐估價' },
+          { date: anchorDateStr, valueCents: 720000000, source: '匯豐估價' },
+        ],
         note: '銀行網上估價參考',
       },
       {
@@ -1993,6 +2091,7 @@
       parseNonNegativeDecimal,
       calculateAssetMetrics,
       applyStockClosePriceUpdate,
+      applyPropertyValuationUpdate,
       parseBulkStockQuotesText,
       aggregateAssets,
       generateAssetsCsv,
@@ -2087,6 +2186,7 @@
     assetFormOpen: false,
     editingAssetId: null,
     confirmDeleteAssetId: null,
+    pendingValuationAssetId: null,
   };
 
   let toastTimer = null;
@@ -4115,6 +4215,8 @@
     document.getElementById('asset-prop-cost').value = '';
     document.getElementById('asset-prop-value').value = '';
     document.getElementById('asset-prop-mortgage').value = '0';
+    document.getElementById('asset-prop-val-date').value = todayStr;
+    document.getElementById('asset-prop-val-source').value = '';
 
     document.getElementById('asset-other-category').value = 'vehicle';
     document.getElementById('asset-other-buy-date').value = '';
@@ -4171,6 +4273,8 @@
       document.getElementById('asset-prop-cost').value = (asset.costCents / 100).toFixed(2);
       document.getElementById('asset-prop-value').value = (asset.currentValueCents / 100).toFixed(2);
       document.getElementById('asset-prop-mortgage').value = ((asset.mortgageCents || 0) / 100).toFixed(2);
+      document.getElementById('asset-prop-val-date').value = asset.valuationDate || todayStr;
+      document.getElementById('asset-prop-val-source').value = asset.valuationSource || '';
     } else {
       document.getElementById('asset-other-category').value = asset.otherCategory || 'other';
       document.getElementById('asset-other-buy-date').value = asset.buyDate || '';
@@ -4251,13 +4355,22 @@
       const mortgageCents = mortRaw ? parseAmountToCentsAllowZero(mortRaw) : 0;
       if (mortgageCents === null) { showErr('請輸入有效的尚欠按揭金額。'); return; }
       const buyDate = document.getElementById('asset-prop-buy-date').value;
-      payload = {
+      const valDateRaw = document.getElementById('asset-prop-val-date').value;
+      const valuationDate = parseLocalDate(valDateRaw) ? valDateRaw : '';
+      const valuationSource = document.getElementById('asset-prop-val-source').value.trim().slice(0, 40);
+      const baseProp = {
         ...payload,
         buyDate: parseLocalDate(buyDate) ? buyDate : '',
         costCents,
         currentValueCents,
         mortgageCents,
+        valuationDate: existing && existing.assetType === 'property' ? (existing.valuationDate || '') : valuationDate,
+        valuationSource: existing && existing.assetType === 'property' ? (existing.valuationSource || '') : valuationSource,
+        valuationHistory: existing && existing.assetType === 'property' ? existing.valuationHistory : [],
       };
+      payload = valuationDate
+        ? applyPropertyValuationUpdate(baseProp, currentValueCents, valuationDate, valuationSource, mortgageCents)
+        : baseProp;
     } else {
       const currentValueCents = parseAmountToCents(document.getElementById('asset-other-value').value);
       if (!currentValueCents) { showErr('請輸入大於 0 的目前估算價值。'); return; }
@@ -4408,6 +4521,103 @@
     showToast(`已更新 ${updates.length} 隻股票於 ${dateVal} 的收市價`);
   }
 
+  function openUpdateValuationModal(assetId) {
+    const asset = (state.assets || []).find((a) => a.id === assetId && a.assetType === 'property');
+    if (!asset) return;
+    ui.pendingValuationAssetId = asset.id;
+    document.getElementById('val-update-subtitle').textContent = `${asset.name}｜買入成本 ${formatMoney(asset.costCents, asset.currency)}｜現估值 ${formatMoney(asset.currentValueCents, asset.currency)}${asset.valuationDate ? `（${asset.valuationDate}）` : ''}`;
+    document.getElementById('val-update-amount').value = (asset.currentValueCents / 100).toFixed(2);
+    document.getElementById('val-update-date').value = todayStr;
+    document.getElementById('val-update-source').value = asset.valuationSource || '';
+    document.getElementById('val-update-mortgage').value = '';
+    document.getElementById('val-update-error').hidden = true;
+
+    const histEl = document.getElementById('val-update-history');
+    const hist = normalizeValuationHistory(asset.valuationHistory).slice().reverse();
+    histEl.textContent = '';
+    if (hist.length > 0) {
+      histEl.appendChild(createEl('div', 'field-label', `估值歷史（最近 ${hist.length} 筆）`));
+      for (const h of hist.slice(0, 10)) {
+        const row = createEl('div', 'val-history-item');
+        row.appendChild(createEl('span', 'val-history-meta', `${h.date}${h.source ? ` · ${h.source}` : ''}`));
+        row.appendChild(createEl('strong', '', formatMoney(h.valueCents, asset.currency)));
+        histEl.appendChild(row);
+      }
+      histEl.hidden = false;
+    } else {
+      histEl.hidden = true;
+    }
+
+    renderValuationModalPreview();
+    openModal('modal-update-valuation');
+    document.getElementById('val-update-amount').focus();
+    document.getElementById('val-update-amount').select();
+  }
+
+  function renderValuationModalPreview() {
+    const box = document.getElementById('val-update-preview');
+    const asset = (state.assets || []).find((a) => a.id === ui.pendingValuationAssetId && a.assetType === 'property');
+    if (!box || !asset) return;
+    const valCents = parseAmountToCents(document.getElementById('val-update-amount').value);
+    const mortRaw = document.getElementById('val-update-mortgage').value.trim();
+    const mortCents = mortRaw ? parseAmountToCentsAllowZero(mortRaw) : (asset.mortgageCents || 0);
+    box.textContent = '';
+    if (!valCents || mortCents === null) {
+      box.textContent = '請輸入有效估值及按揭金額以預覽最新淨值與升跌。';
+      return;
+    }
+    const netCents = valCents - mortCents;
+    const pnlCost = valCents - asset.costCents;
+    const pctCost = asset.costCents > 0 ? (pnlCost / asset.costCents) * 100 : null;
+    const diffPrev = valCents - asset.currentValueCents;
+    const pctPrev = asset.currentValueCents > 0 ? (diffPrev / asset.currentValueCents) * 100 : null;
+
+    box.appendChild(createEl('div', '', `最新物業淨值：${formatMoney(netCents, asset.currency)}（尚欠按揭 ${formatMoney(mortCents, asset.currency)}）`));
+    const l2 = createEl('div', '');
+    l2.appendChild(document.createTextNode('對比買入成本：'));
+    l2.appendChild(createEl('strong', getPnlClass(pnlCost), formatSignedPnl(pnlCost, asset.currency, pctCost)));
+    box.appendChild(l2);
+    const l3 = createEl('div', '');
+    l3.appendChild(document.createTextNode('對比上次估值：'));
+    l3.appendChild(createEl('strong', getPnlClass(diffPrev), formatSignedPnl(diffPrev, asset.currency, pctPrev)));
+    box.appendChild(l3);
+  }
+
+  function savePropertyValuation() {
+    const errEl = document.getElementById('val-update-error');
+    errEl.hidden = true;
+    const assetIdx = (state.assets || []).findIndex((a) => a.id === ui.pendingValuationAssetId && a.assetType === 'property');
+    if (assetIdx === -1) return;
+
+    const valCents = parseAmountToCents(document.getElementById('val-update-amount').value);
+    if (!valCents) {
+      errEl.textContent = '請輸入大於 0 的有效估算總值。';
+      errEl.hidden = false;
+      return;
+    }
+    const dateVal = document.getElementById('val-update-date').value;
+    if (!parseLocalDate(dateVal)) {
+      errEl.textContent = '請選擇有效的估值日期。';
+      errEl.hidden = false;
+      return;
+    }
+    const mortRaw = document.getElementById('val-update-mortgage').value.trim();
+    const mortCents = mortRaw ? parseAmountToCentsAllowZero(mortRaw) : null;
+    if (mortRaw && mortCents === null) {
+      errEl.textContent = '尚欠按揭金額無效。';
+      errEl.hidden = false;
+      return;
+    }
+    const source = document.getElementById('val-update-source').value.trim().slice(0, 40);
+
+    state.assets[assetIdx] = applyPropertyValuationUpdate(state.assets[assetIdx], valCents, dateVal, source, mortCents);
+    ui.pendingValuationAssetId = null;
+    saveState();
+    closeModal('modal-update-valuation');
+    renderCurrentView();
+    showToast(`已更新「${state.assets[assetIdx].name}」${dateVal} 估值`);
+  }
+
   function handleExportAssetsCsv() {
     const includeDeps = state.assetSettings ? state.assetSettings.includeActiveDeposits !== false : true;
     const hasDeposits = includeDeps && (state.passiveIncomes || []).some((d) => !d.settled);
@@ -4441,6 +4651,11 @@
       qBtn.type = 'button';
       qBtn.addEventListener('click', () => openBatchPricesModal(asset.id));
       wrap.appendChild(qBtn);
+    } else if (asset.assetType === 'property') {
+      const vBtn = createEl('button', 'fill-bill-btn', '更新估值');
+      vBtn.type = 'button';
+      vBtn.addEventListener('click', () => openUpdateValuationModal(asset.id));
+      wrap.appendChild(vBtn);
     }
     const eBtn = createEl('button', 'row-btn', '編輯');
     eBtn.type = 'button';
@@ -4720,7 +4935,7 @@
           renderAssetSectionCard(
             '房產（成本／估算總值／按揭淨值）',
             agg.propertyNetHkdCents,
-            [['物業名稱', false], ['買入成本', true], ['估算總值', true], ['尚欠按揭', true], ['物業淨值', true], ['帳面升跌', true], ['操作', true]],
+            [['物業名稱', false], ['買入成本', true], ['估算總值 / 估值日期', true], ['尚欠按揭', true], ['物業淨值', true], ['帳面升跌', true], ['操作', true]],
             () => propAssets.map((a) => {
               const m = calculateAssetMetrics(a);
               const tr = document.createElement('tr');
@@ -4735,7 +4950,14 @@
               tr.appendChild(tdN);
 
               tr.appendChild(createEl('td', 'num-col', formatMoney(a.costCents, a.currency)));
-              tr.appendChild(createEl('td', 'num-col', formatMoney(a.currentValueCents, a.currency)));
+              const tdVal = createEl('td', 'num-col');
+              tdVal.appendChild(createEl('div', '', formatMoney(a.currentValueCents, a.currency)));
+              const valMeta = [a.valuationDate ? `估值日：${a.valuationDate}` : '', a.valuationSource || ''].filter(Boolean).join(' · ');
+              if (valMeta) tdVal.appendChild(createEl('div', 'deposit-note-sub', valMeta));
+              if (m.valuationChangeCents !== null) {
+                tdVal.appendChild(createEl('div', `deposit-note-sub ${getPnlClass(m.valuationChangeCents)}`, `較上次 ${formatSignedPnl(m.valuationChangeCents, a.currency, m.valuationChangePct)}`));
+              }
+              tr.appendChild(tdVal);
               tr.appendChild(createEl('td', 'num-col', formatMoney(a.mortgageCents || 0, a.currency)));
               const tdNet = createEl('td', 'num-col', formatMoney(m.netValueCents, a.currency));
               tdNet.style.fontWeight = '700';
@@ -5795,6 +6017,21 @@
     document.getElementById('asset-form').addEventListener('submit', handleAssetFormSubmit);
     document.getElementById('btn-apply-paste-prices').addEventListener('click', applyPastedStockQuotes);
     document.getElementById('btn-save-batch-prices').addEventListener('click', saveBatchStockPrices);
+    document.querySelectorAll('[data-prop-source-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.getElementById('asset-prop-val-source').value = btn.dataset.propSourcePreset;
+      });
+    });
+    document.querySelectorAll('[data-modal-val-source]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.getElementById('val-update-source').value = btn.dataset.modalValSource;
+      });
+    });
+    ['val-update-amount', 'val-update-mortgage'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener('input', renderValuationModalPreview);
+    });
+    document.getElementById('btn-save-valuation').addEventListener('click', savePropertyValuation);
 
     // Passive income tab controls
     document.getElementById('btn-toggle-passive-form').addEventListener('click', () => {

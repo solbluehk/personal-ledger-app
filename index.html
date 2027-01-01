@@ -1006,6 +1006,20 @@
                   <label for="asset-prop-mortgage" class="field-label">尚欠按揭（負債） <span class="optional-tag">選填</span></label>
                   <input type="text" id="asset-prop-mortgage" class="text-input tabular" inputmode="decimal" autocomplete="off" placeholder="0.00" />
                 </div>
+                <div class="form-field">
+                  <label for="asset-prop-val-date" class="field-label">目前估值日期</label>
+                  <input type="date" id="asset-prop-val-date" class="text-input tabular" />
+                </div>
+                <div class="form-field">
+                  <label for="asset-prop-val-source" class="field-label">估價來源 <span class="optional-tag">選填</span></label>
+                  <input type="text" id="asset-prop-val-source" class="text-input" maxlength="40" placeholder="例如：匯豐估價、中銀估價、中原估價" />
+                  <div class="preset-row">
+                    <button type="button" class="preset-chip" data-prop-source-preset="匯豐估價">匯豐估價</button>
+                    <button type="button" class="preset-chip" data-prop-source-preset="中銀估價">中銀估價</button>
+                    <button type="button" class="preset-chip" data-prop-source-preset="恒生估價">恒生估價</button>
+                    <button type="button" class="preset-chip" data-prop-source-preset="中原估價">中原估價</button>
+                  </div>
+                </div>
               </div>
 
               <!-- Type-specific: Other -->
@@ -1404,6 +1418,49 @@
       <div class="modal-footer">
         <button type="button" class="btn-secondary" data-close-modal="modal-batch-prices">取消</button>
         <button type="button" id="btn-save-batch-prices" class="btn-primary">儲存全部收市價</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Update Property Valuation Modal -->
+  <div id="modal-update-valuation" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-update-valuation-title" hidden>
+    <div class="modal-card compact-modal">
+      <div class="modal-header">
+        <h2 id="modal-update-valuation-title" class="panel-title">更新物業估值與日期</h2>
+        <button type="button" class="icon-btn subtle" data-close-modal="modal-update-valuation" aria-label="關閉">✕</button>
+      </div>
+      <div class="modal-body stack-md">
+        <p id="val-update-subtitle" class="modal-desc tabular"></p>
+        <p class="field-hint" style="margin:0;">註：本程式為純前端離線記帳工具，無法自動連接銀行或地產代理估價系統。你可以參考銀行網上估價後手動輸入新估值與日期，系統會保留歷史紀錄並自動計算升跌。</p>
+        <div class="form-field" style="margin-bottom:0;">
+          <label for="val-update-amount" class="field-label">目前估算總值</label>
+          <input type="text" id="val-update-amount" class="text-input tabular" inputmode="decimal" autocomplete="off" placeholder="例如：7200000" />
+        </div>
+        <div class="form-field" style="margin-bottom:0;">
+          <label for="val-update-date" class="field-label">估值日期</label>
+          <input type="date" id="val-update-date" class="text-input tabular" />
+        </div>
+        <div class="form-field" style="margin-bottom:0;">
+          <label for="val-update-source" class="field-label">估價來源 <span class="optional-tag">選填</span></label>
+          <input type="text" id="val-update-source" class="text-input" maxlength="40" placeholder="例如：匯豐估價、中銀估價、自行估算" />
+          <div class="preset-row">
+            <button type="button" class="preset-chip" data-modal-val-source="匯豐估價">匯豐估價</button>
+            <button type="button" class="preset-chip" data-modal-val-source="中銀估價">中銀估價</button>
+            <button type="button" class="preset-chip" data-modal-val-source="恒生估價">恒生估價</button>
+            <button type="button" class="preset-chip" data-modal-val-source="中原估價">中原估價</button>
+          </div>
+        </div>
+        <div class="form-field" style="margin-bottom:0;">
+          <label for="val-update-mortgage" class="field-label">同步更新尚欠按揭 <span class="optional-tag">選填</span></label>
+          <input type="text" id="val-update-mortgage" class="text-input tabular" inputmode="decimal" autocomplete="off" placeholder="留空維持原按揭結餘" />
+        </div>
+        <div id="val-update-preview" class="settle-summary-box tabular"></div>
+        <div id="val-update-history" class="val-history-list" hidden></div>
+        <p id="val-update-error" class="form-error" role="alert" hidden></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn-secondary" data-close-modal="modal-update-valuation">取消</button>
+        <button type="button" id="btn-save-valuation" class="btn-primary">儲存新估值</button>
       </div>
     </div>
   </div>

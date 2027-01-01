@@ -2788,6 +2788,31 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
+.val-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 160px;
+  overflow-y: auto;
+}
+
+.val-history-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface-subtle);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.val-history-meta {
+  color: var(--ink-muted);
+}
+
 /* Footer */
 .app-footer {
   max-width: 1240px;
