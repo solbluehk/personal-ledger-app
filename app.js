@@ -3,6 +3,21 @@
 
   const STORAGE_KEY = 'hk_ledger_state_v1';
   const THEME_KEY = 'hk_ledger_theme_v1';
+  const AUTO_BACKUP_SNAPSHOTS_KEY = 'hk_ledger_autobackup_snapshots_v1';
+  const FIRST_VISIT_PROMPTED_KEY = 'hk_ledger_autobackup_prompted_v1';
+  const AUTO_BACKUP_INTERVAL_MS = 30 * 60 * 1000;
+  const DEFAULT_PRIVACY_SETTINGS = {
+    hideAllAmounts: false,
+    hideHomeNetWorth: false,
+    hideHomeCashflow: false,
+  };
+  const DEFAULT_BACKUP_SETTINGS = {
+    autoBackupEnabled: true,
+    intervalMinutes: 30,
+    lastBackupAt: null,
+    lastBackupFileName: '',
+  };
+  let uiMaskAmounts = false;
 
   const CURRENCIES = {
     HKD: { code: 'HKD', name: '港幣', symbol: 'HK$', primary: true },
@@ -242,7 +257,135 @@
     }).format(Math.abs(cents) / 100);
   }
 
+  function formatMaskedMoney(currency) {
+    const info = CURRENCIES[currency] || { symbol: currency + ' ' };
+    return `${info.symbol} ••••••`;
+  }
+
+  function formatLocalDateTime(dateObj) {
+    const d = dateObj instanceof Date ? dateObj : new Date(dateObj);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function formatFilenameTimestamp(dateObj) {
+    const d = dateObj instanceof Date ? dateObj : new Date(dateObj);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`;
+  }
+
+  function normalizeNetWorthHistory(rawList) {
+    if (!Array.isArray(rawList)) return [];
+    const map = new Map();
+    for (const entry of rawList) {
+      if (!entry || !parseLocalDate(entry.date)) continue;
+      const net = Number(entry.netWorthHkdCents);
+      if (!Number.isSafeInteger(net)) continue;
+      const gross = Number(entry.grossTotalHkdCents);
+      const liab = Number(entry.liabilitiesHkdCents);
+      map.set(entry.date, {
+        date: entry.date,
+        netWorthHkdCents: net,
+        grossTotalHkdCents: Number.isSafeInteger(gross) && gross >= 0 ? gross : Math.max(0, net),
+        liabilitiesHkdCents: Number.isSafeInteger(liab) && liab >= 0 ? liab : 0,
+      });
+    }
+    return Array.from(map.values())
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .slice(-365);
+  }
+
+  function upsertNetWorthSnapshot(history, dateStr, agg) {
+    const list = normalizeNetWorthHistory(history);
+    if (!parseLocalDate(dateStr) || !agg || typeof agg !== 'object') return list;
+    const net = Number(agg.netWorthHkdCents);
+    if (!Number.isSafeInteger(net)) return list;
+    const gross = Number(agg.grossTotalHkdCents);
+    const liab = Number(agg.liabilitiesHkdCents);
+    const next = list.filter((e) => e.date !== dateStr);
+    next.push({
+      date: dateStr,
+      netWorthHkdCents: net,
+      grossTotalHkdCents: Number.isSafeInteger(gross) && gross >= 0 ? gross : Math.max(0, net),
+      liabilitiesHkdCents: Number.isSafeInteger(liab) && liab >= 0 ? liab : 0,
+    });
+    return next.sort((a, b) => a.date.localeCompare(b.date)).slice(-365);
+  }
+
+  function calculateNetWorthDailyDelta(currentNetWorthHkdCents, history, todayDateStr, stockDailyChangeHkdCents = 0) {
+    const cur = Number.isSafeInteger(currentNetWorthHkdCents) ? currentNetWorthHkdCents : 0;
+    const list = normalizeNetWorthHistory(history);
+    let prev = null;
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i].date < todayDateStr) {
+        prev = list[i];
+        break;
+      }
+    }
+    if (prev) {
+      const deltaHkdCents = cur - prev.netWorthHkdCents;
+      const deltaPct = prev.netWorthHkdCents > 0 ? (deltaHkdCents / prev.netWorthHkdCents) * 100 : null;
+      const direction = deltaHkdCents > 0 ? 'up' : deltaHkdCents < 0 ? 'down' : 'flat';
+      return {
+        deltaHkdCents,
+        deltaPct,
+        direction,
+        baselineDate: prev.date,
+        baselineNetWorthHkdCents: prev.netWorthHkdCents,
+        source: 'snapshot',
+      };
+    }
+    if (Number.isSafeInteger(stockDailyChangeHkdCents) && stockDailyChangeHkdCents !== 0) {
+      const prevNet = cur - stockDailyChangeHkdCents;
+      const deltaPct = prevNet > 0 ? (stockDailyChangeHkdCents / prevNet) * 100 : null;
+      return {
+        deltaHkdCents: stockDailyChangeHkdCents,
+        deltaPct,
+        direction: stockDailyChangeHkdCents > 0 ? 'up' : 'down',
+        baselineDate: '',
+        baselineNetWorthHkdCents: prevNet,
+        source: 'stock_daily',
+      };
+    }
+    return {
+      deltaHkdCents: 0,
+      deltaPct: 0,
+      direction: 'flat',
+      baselineDate: '',
+      baselineNetWorthHkdCents: cur,
+      source: 'baseline',
+    };
+  }
+
+  function getMonthlyCashflowExpense(stateObj, year, monthIndex) {
+    const mStart = formatLocalDate(new Date(year, monthIndex, 1));
+    const mEnd = formatLocalDate(new Date(year, monthIndex, daysInMonth(year, monthIndex)));
+    const txs = getTransactionsInRange(stateObj, mStart, mEnd);
+    const agg = aggregateByCurrency(txs, (stateObj && stateObj.ratesToHKD) || DEFAULT_RATES_TO_HKD);
+    return {
+      year,
+      monthIndex,
+      mStart,
+      mEnd,
+      expenseByCurrency: agg.expenseByCurrency,
+      expenseHkdCents: agg.expenseHkdCents,
+      isMultiCurrency: agg.isMultiCurrency,
+      pendingCount: agg.pendingCount,
+    };
+  }
+
+  function buildBackupPayload(stateObj, nowDate = new Date()) {
+    return {
+      version: 8,
+      exportedAt: formatLocalDateTime(nowDate),
+      ...stateObj,
+    };
+  }
+
   function formatMoney(cents, currency, opts = {}) {
+    if ((opts && opts.masked) || (uiMaskAmounts && !(opts && opts.raw))) {
+      return formatMaskedMoney(currency);
+    }
     const info = CURRENCIES[currency] || { symbol: currency + ' ' };
     const formatted = formatNumberFromCents(cents);
     let sign = '';
@@ -1957,6 +2100,21 @@
       includeActiveDeposits: rawAS.includeActiveDeposits !== false,
     };
 
+    const netWorthHistory = normalizeNetWorthHistory(rawObj.netWorthHistory);
+    const rawPS = rawObj.privacySettings && typeof rawObj.privacySettings === 'object' ? rawObj.privacySettings : {};
+    const privacySettings = {
+      hideAllAmounts: Boolean(rawPS.hideAllAmounts),
+      hideHomeNetWorth: Boolean(rawPS.hideHomeNetWorth),
+      hideHomeCashflow: Boolean(rawPS.hideHomeCashflow),
+    };
+    const rawBS = rawObj.backupSettings && typeof rawObj.backupSettings === 'object' ? rawObj.backupSettings : {};
+    const backupSettings = {
+      autoBackupEnabled: rawBS.autoBackupEnabled !== false,
+      intervalMinutes: 30,
+      lastBackupAt: rawBS.lastBackupAt !== null && rawBS.lastBackupAt !== undefined && Number.isFinite(Number(rawBS.lastBackupAt)) ? Number(rawBS.lastBackupAt) : null,
+      lastBackupFileName: typeof rawBS.lastBackupFileName === 'string' ? rawBS.lastBackupFileName.slice(0, 80) : '',
+    };
+
     return {
       valid: true,
       data: {
@@ -1964,10 +2122,13 @@
         recurringRules: cleanedRules,
         passiveIncomes: cleanedPassive,
         assets: cleanedAssets,
+        netWorthHistory,
         customCategories,
         customPeople,
         reminderSettings,
         assetSettings,
+        privacySettings,
+        backupSettings,
         ratesToHKD,
         showHKDEquivalent: rawObj.showHKDEquivalent !== false,
       },
@@ -2290,7 +2451,23 @@
       updatedAt: now - (assetsRaw.length - idx) * 1000,
     }));
 
-    return { transactions, recurringRules, passiveIncomes, assets };
+    const demoAssetAgg = aggregateAssets(assets, passiveIncomes, DEFAULT_RATES_TO_HKD, DEFAULT_ASSET_SETTINGS);
+    const netWorthHistory = [
+      {
+        date: addDays(anchorDateStr, -1),
+        netWorthHkdCents: demoAssetAgg.netWorthHkdCents - demoAssetAgg.stockDailyChangeHkdCents,
+        grossTotalHkdCents: demoAssetAgg.grossTotalHkdCents - demoAssetAgg.stockDailyChangeHkdCents,
+        liabilitiesHkdCents: demoAssetAgg.liabilitiesHkdCents,
+      },
+      {
+        date: anchorDateStr,
+        netWorthHkdCents: demoAssetAgg.netWorthHkdCents,
+        grossTotalHkdCents: demoAssetAgg.grossTotalHkdCents,
+        liabilitiesHkdCents: demoAssetAgg.liabilitiesHkdCents,
+      },
+    ];
+
+    return { transactions, recurringRules, passiveIncomes, assets, netWorthHistory };
   }
 
   function buildDemoTransactions(anchorDateStr) {
@@ -2404,6 +2581,16 @@
       parseBulkStockQuotesText,
       aggregateAssets,
       generateAssetsCsv,
+      DEFAULT_PRIVACY_SETTINGS,
+      DEFAULT_BACKUP_SETTINGS,
+      formatMaskedMoney,
+      formatLocalDateTime,
+      formatFilenameTimestamp,
+      normalizeNetWorthHistory,
+      upsertNetWorthSnapshot,
+      calculateNetWorthDailyDelta,
+      getMonthlyCashflowExpense,
+      buildBackupPayload,
     };
   }
 
@@ -2423,10 +2610,13 @@
     recurringRules: [],
     passiveIncomes: [],
     assets: [],
+    netWorthHistory: [],
     customCategories: { income: [], expense: [] },
     customPeople: [],
     reminderSettings: { ...DEFAULT_REMINDER_SETTINGS },
     assetSettings: { ...DEFAULT_ASSET_SETTINGS },
+    privacySettings: { ...DEFAULT_PRIVACY_SETTINGS },
+    backupSettings: { ...DEFAULT_BACKUP_SETTINGS },
     ratesToHKD: { ...DEFAULT_RATES_TO_HKD },
     showHKDEquivalent: true,
   });
@@ -2502,12 +2692,63 @@
     formCryptoStaking: false,
     pendingCryptoAssetId: null,
     modalCryptoStaking: false,
+    lastAssetsNetWorthCents: null,
   };
 
   let toastTimer = null;
+  let autoBackupFileHandle = null;
+  let autoBackupTimerId = null;
+
+  function isAmountsHidden() {
+    return Boolean(state.privacySettings && state.privacySettings.hideAllAmounts);
+  }
+
+  function dispCryptoQty(qty) {
+    return uiMaskAmounts ? '••••' : formatCryptoQty(qty);
+  }
+
+  function syncPrivacyUi() {
+    uiMaskAmounts = isAmountsHidden();
+    const eyeOpen = document.getElementById('icon-eye-open');
+    const eyeOff = document.getElementById('icon-eye-off');
+    const lbl = document.getElementById('privacy-toggle-label');
+    const btn = document.getElementById('btn-privacy-toggle');
+    const mob = document.getElementById('mobile-btn-privacy');
+    if (eyeOpen) eyeOpen.hidden = uiMaskAmounts;
+    if (eyeOff) eyeOff.hidden = !uiMaskAmounts;
+    if (lbl) lbl.textContent = uiMaskAmounts ? '顯示銀碼' : '隱藏銀碼';
+    if (btn) {
+      btn.classList.toggle('is-privacy-active', uiMaskAmounts);
+      btn.setAttribute('aria-pressed', String(uiMaskAmounts));
+      btn.title = uiMaskAmounts ? '顯示所有銀碼' : '一鍵隱藏所有銀碼';
+    }
+    if (mob) mob.textContent = uiMaskAmounts ? '顯示所有銀碼' : '隱藏所有銀碼';
+    if (document.body) document.body.classList.toggle('privacy-masked', uiMaskAmounts);
+  }
+
+  function toggleGlobalPrivacy() {
+    if (!state.privacySettings) state.privacySettings = { ...DEFAULT_PRIVACY_SETTINGS };
+    state.privacySettings.hideAllAmounts = !state.privacySettings.hideAllAmounts;
+    syncPrivacyUi();
+    saveState();
+    renderCurrentView();
+    if (ui.assetFormOpen) renderAssetCalcPreview();
+    if (ui.passiveFormOpen) renderPassiveCalcPreview();
+    showToast(state.privacySettings.hideAllAmounts ? '已隱藏所有銀碼（不影響原始資料與匯出備份）' : '已恢復顯示所有銀碼');
+  }
+
+  function syncTodayNetWorthSnapshot() {
+    const hasAssets = Array.isArray(state.assets) && state.assets.length > 0;
+    const includeDeps = state.assetSettings ? state.assetSettings.includeActiveDeposits !== false : true;
+    const hasActiveDeps = includeDeps && (state.passiveIncomes || []).some((d) => !d.settled && Number(d.principalCents) > 0);
+    if (!hasAssets && !hasActiveDeps && (!state.netWorthHistory || state.netWorthHistory.length === 0)) return;
+    const agg = aggregateAssets(state.assets || [], state.passiveIncomes || [], state.ratesToHKD, state.assetSettings);
+    state.netWorthHistory = upsertNetWorthSnapshot(state.netWorthHistory, todayStr, agg);
+  }
 
   function saveState() {
     try {
+      syncTodayNetWorthSnapshot();
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch {
       showToast('儲存失敗：瀏覽器儲存空間不足');
@@ -2728,7 +2969,7 @@
     if (list.length === 0) {
       const row = createEl('div', 'kpi-amount-row primary-row tabular');
       row.appendChild(createEl('span', 'kpi-curr-tag', 'HKD'));
-      row.appendChild(createEl('span', '', 'HK$ 0.00'));
+      row.appendChild(createEl('span', '', formatMoney(0, 'HKD')));
       container.appendChild(row);
       return;
     }
@@ -3230,7 +3471,86 @@
     return row;
   }
 
+  function buildForbesDeltaBadge(delta, { compact = false } = {}) {
+    const dir = delta && delta.direction ? delta.direction : 'flat';
+    const badge = createEl('div', `forbes-delta-badge is-${dir}${compact ? ' is-compact' : ''} tabular`);
+    const arrow = dir === 'up' ? '▲' : dir === 'down' ? '▼' : '━';
+    const moneyText = formatMoney(delta ? delta.deltaHkdCents : 0, 'HKD', { signed: dir !== 'flat' });
+    const pctText = delta && delta.deltaPct !== null && Number.isFinite(delta.deltaPct)
+      ? (uiMaskAmounts ? ' (••••%)' : ` (${delta.deltaPct > 0 ? '+' : ''}${delta.deltaPct.toFixed(2)}%)`)
+      : '';
+    badge.appendChild(createEl('span', '', `${arrow} ${moneyText}${pctText}`));
+    if (!compact) {
+      let meta = '';
+      if (dir === 'up') meta = `今日上升${delta.baselineDate ? ` · 較 ${delta.baselineDate}` : ' · 今日股票變動'}`;
+      else if (dir === 'down') meta = `今日下跌${delta.baselineDate ? ` · 較 ${delta.baselineDate}` : ' · 今日股票變動'}`;
+      else meta = delta && delta.source === 'baseline' ? '今日基準已建立，明日起自動追蹤跳動' : '今日持平';
+      badge.appendChild(createEl('span', 'forbes-delta-meta', meta));
+    } else if (dir !== 'flat') {
+      badge.appendChild(createEl('span', 'forbes-delta-meta', dir === 'up' ? '今日上升' : '今日下跌'));
+    }
+    return badge;
+  }
+
+  function renderHomeOverviewStrip() {
+    const nwBox = document.getElementById('home-networth-value');
+    const cfBox = document.getElementById('home-cashflow-value');
+    const nwBtn = document.getElementById('btn-toggle-home-networth');
+    const cfBtn = document.getElementById('btn-toggle-home-cashflow');
+    const cfTag = document.getElementById('home-cashflow-month-tag');
+    if (!nwBox || !cfBox) return;
+
+    const ps = state.privacySettings || DEFAULT_PRIVACY_SETTINGS;
+    const hideNw = isAmountsHidden() || Boolean(ps.hideHomeNetWorth);
+    const hideCf = isAmountsHidden() || Boolean(ps.hideHomeCashflow);
+
+    if (nwBtn) {
+      nwBtn.textContent = hideNw ? '顯示' : '隱藏';
+      nwBtn.setAttribute('aria-pressed', String(hideNw));
+    }
+    nwBox.textContent = '';
+    if (hideNw) {
+      const r = createEl('div', 'kpi-amount-row primary-row tabular');
+      r.appendChild(createEl('span', 'kpi-curr-tag', 'HKD'));
+      r.appendChild(createEl('span', '', formatMaskedMoney('HKD')));
+      nwBox.appendChild(r);
+      nwBox.appendChild(createEl('div', 'kpi-hkd-ref', isAmountsHidden() ? '已開啟全局隱藏銀碼' : '已隱藏淨資產總值'));
+    } else {
+      const includeDeps = state.assetSettings ? state.assetSettings.includeActiveDeposits !== false : true;
+      const agg = aggregateAssets(state.assets || [], state.passiveIncomes || [], state.ratesToHKD, { includeActiveDeposits: includeDeps });
+      const delta = calculateNetWorthDailyDelta(agg.netWorthHkdCents, state.netWorthHistory, todayStr, agg.stockDailyChangeHkdCents);
+      const r = createEl('div', 'kpi-amount-row primary-row tabular');
+      r.appendChild(createEl('span', 'kpi-curr-tag', 'HKD'));
+      r.appendChild(createEl('span', '', formatMoney(agg.netWorthHkdCents, 'HKD')));
+      nwBox.appendChild(r);
+      nwBox.appendChild(buildForbesDeltaBadge(delta, { compact: true }));
+    }
+
+    const cfYear = todayDateObj.getFullYear();
+    const cfMonth = todayDateObj.getMonth();
+    if (cfTag) cfTag.textContent = `${cfYear}年${cfMonth + 1}月 · 期內總支出`;
+    if (cfBtn) {
+      cfBtn.textContent = hideCf ? '顯示' : '隱藏';
+      cfBtn.setAttribute('aria-pressed', String(hideCf));
+    }
+    cfBox.textContent = '';
+    if (hideCf) {
+      const r = createEl('div', 'kpi-amount-row primary-row tabular');
+      r.appendChild(createEl('span', 'kpi-curr-tag', 'HKD'));
+      r.appendChild(createEl('span', '', '••••••'));
+      cfBox.appendChild(r);
+      cfBox.appendChild(createEl('div', 'kpi-hkd-ref', isAmountsHidden() ? '已開啟全局隱藏銀碼' : '已隱藏本月現金流'));
+    } else {
+      const cf = getMonthlyCashflowExpense(state, cfYear, cfMonth);
+      renderKpiValues(cfBox, cf.expenseByCurrency, cf.expenseHkdCents, 'expense', cf.isMultiCurrency);
+      if (cf.pendingCount > 0) {
+        cfBox.appendChild(createEl('div', 'kpi-hkd-ref', `尚有 ${cf.pendingCount} 筆待填金額未計入`));
+      }
+    }
+  }
+
   function renderDailyView() {
+    renderHomeOverviewStrip();
     document.getElementById('selected-date-heading').textContent = formatDateHeading(ui.selectedDate);
     document.getElementById('input-date-jump').value = ui.selectedDate;
 
@@ -4525,8 +4845,8 @@
       l1.textContent = '目前估算價值';
       v1.textContent = valCents ? formatMoney(valCents, currency) : '—';
       const hintParts = [];
-      if (cm && cm.avgBuyPrice !== null) hintParts.push(`平均購入價 ≈ ${currency} ${cm.avgBuyPrice.toFixed(cm.avgBuyPrice < 1 ? 6 : 2)}`);
-      if (cm && cm.currentUnitPrice !== null) hintParts.push(`折合現價 ≈ ${currency} ${cm.currentUnitPrice.toFixed(cm.currentUnitPrice < 1 ? 6 : 2)}`);
+      if (cm && cm.avgBuyPrice !== null) hintParts.push(`平均購入價 ≈ ${currency} ${uiMaskAmounts ? '••••' : cm.avgBuyPrice.toFixed(cm.avgBuyPrice < 1 ? 6 : 2)}`);
+      if (cm && cm.currentUnitPrice !== null) hintParts.push(`折合現價 ≈ ${currency} ${uiMaskAmounts ? '••••' : cm.currentUnitPrice.toFixed(cm.currentUnitPrice < 1 ? 6 : 2)}`);
 
       if (isStaking) {
         l2.textContent = '帳面盈虧';
@@ -4542,14 +4862,14 @@
         l3.textContent = `預計年利息${apy && apy > 0 ? ` (APY ${apy}%)` : ''}`;
         l4.textContent = '預計月均利息';
         if (cm && apy && apy > 0 && qty > 0) {
-          v3.textContent = `+${formatCryptoQty(cm.annualRewardQty)} ${sym}${valCents ? ` / ${formatMoney(cm.annualInterestCents, currency)}` : ''}`;
+          v3.textContent = `+${dispCryptoQty(cm.annualRewardQty)} ${sym}${valCents ? ` / ${formatMoney(cm.annualInterestCents, currency)}` : ''}`;
           v3.className = 'calc-metric-value pnl-up';
-          v4.textContent = `+${formatCryptoQty(cm.monthlyRewardQty)} ${sym}${valCents ? ` / ${formatMoney(cm.monthlyInterestCents, currency)}` : ''}`;
+          v4.textContent = `+${dispCryptoQty(cm.monthlyRewardQty)} ${sym}${valCents ? ` / ${formatMoney(cm.monthlyInterestCents, currency)}` : ''}`;
           v4.className = 'calc-metric-value pnl-up';
-          hintParts.push(`日均 +${formatCryptoQty(cm.dailyRewardQty)} ${sym}${valCents ? ` (${formatMoney(cm.dailyInterestCents, currency)})` : ''}`);
-          hintParts.push(`1 年後總量 ≈ ${formatCryptoQty(cm.qtyAfter1Year)} ${sym}`);
+          hintParts.push(`日均 +${dispCryptoQty(cm.dailyRewardQty)} ${sym}${valCents ? ` (${formatMoney(cm.dailyInterestCents, currency)})` : ''}`);
+          hintParts.push(`1 年後總量 ≈ ${dispCryptoQty(cm.qtyAfter1Year)} ${sym}`);
           if (cm.stakingDays !== null) {
-            hintParts.push(`已質押 ${cm.stakingDays} 天累計 +${formatCryptoQty(cm.accruedRewardQty)} ${sym}${valCents ? ` (${formatMoney(cm.accruedInterestCents, currency)})` : ''}`);
+            hintParts.push(`已質押 ${cm.stakingDays} 天累計 +${dispCryptoQty(cm.accruedRewardQty)} ${sym}${valCents ? ` (${formatMoney(cm.accruedInterestCents, currency)})` : ''}`);
           }
         } else {
           v3.textContent = '請填數量及 APY';
@@ -5304,7 +5624,7 @@
     }
 
     if (!isStaking) {
-      box.appendChild(createEl('div', 'subtle-note', `目前為「未質押」狀態，不會產生質押利息。持有 ${formatCryptoQty(qty)} ${sym}，現值 ${formatMoney(valCents, cur)}。${cur !== 'HKD' && state.showHKDEquivalent ? `（折算港幣 ≈ ${formatMoney(toHkdCents(valCents, cur, state.ratesToHKD), 'HKD')}）` : ''}`));
+      box.appendChild(createEl('div', 'subtle-note', `目前為「未質押」狀態，不會產生質押利息。持有 ${dispCryptoQty(qty)} ${sym}，現值 ${formatMoney(valCents, cur)}。${cur !== 'HKD' && state.showHKDEquivalent ? `（折算港幣 ≈ ${formatMoney(toHkdCents(valCents, cur, state.ratesToHKD), 'HKD')}）` : ''}`));
       return;
     }
 
@@ -5333,18 +5653,18 @@
       r.appendChild(createEl('strong', cls, value));
       grid.appendChild(r);
     };
-    addRow('日均利息', `+${formatCryptoQty(cm.dailyRewardQty)} ${sym} (${formatMoney(cm.dailyInterestCents, cur)})`, 'pnl-up');
-    addRow('月均利息', `+${formatCryptoQty(cm.monthlyRewardQty)} ${sym} (${formatMoney(cm.monthlyInterestCents, cur)})`, 'pnl-up');
-    addRow('預計年利息', `+${formatCryptoQty(cm.annualRewardQty)} ${sym} (${formatMoney(cm.annualInterestCents, cur)})`, 'pnl-up');
-    addRow(`試算 ${simDays} 天利息`, `+${formatCryptoQty(sim.rewardQty)} ${sym} (${formatMoney(sim.interestCents, cur)})`, 'pnl-up');
-    addRow('1 年後總量', `${formatCryptoQty(cm.qtyAfter1Year)} ${sym}`);
+    addRow('日均利息', `+${dispCryptoQty(cm.dailyRewardQty)} ${sym} (${formatMoney(cm.dailyInterestCents, cur)})`, 'pnl-up');
+    addRow('月均利息', `+${dispCryptoQty(cm.monthlyRewardQty)} ${sym} (${formatMoney(cm.monthlyInterestCents, cur)})`, 'pnl-up');
+    addRow('預計年利息', `+${dispCryptoQty(cm.annualRewardQty)} ${sym} (${formatMoney(cm.annualInterestCents, cur)})`, 'pnl-up');
+    addRow(`試算 ${simDays} 天利息`, `+${dispCryptoQty(sim.rewardQty)} ${sym} (${formatMoney(sim.interestCents, cur)})`, 'pnl-up');
+    addRow('1 年後總量', `${dispCryptoQty(cm.qtyAfter1Year)} ${sym}`);
     addRow('1 年後預估總值', formatMoney(cm.valueAfter1YearCents, cur));
     box.appendChild(grid);
 
     if (cm.stakingDays !== null) {
       const acc = createEl('div', 'settle-summary-row total-row');
       acc.appendChild(createEl('span', '', `已質押 ${cm.stakingDays} 天累計（自 ${startRaw}）`));
-      acc.appendChild(createEl('strong', 'pnl-up', `+${formatCryptoQty(cm.accruedRewardQty)} ${sym} (${formatMoney(cm.accruedInterestCents, cur)})`));
+      acc.appendChild(createEl('strong', 'pnl-up', `+${dispCryptoQty(cm.accruedRewardQty)} ${sym} (${formatMoney(cm.accruedInterestCents, cur)})`));
       box.appendChild(acc);
     }
     if (cur !== 'HKD' && state.showHKDEquivalent) {
@@ -5583,13 +5903,19 @@
       btn.classList.toggle('is-active', btn.dataset.assetFilter === ui.assetFilter);
     });
 
-    // KPI 1: Net Worth
+    // KPI 1: Net Worth (Forbes-style daily ticker)
     const kpiNet = document.getElementById('assets-kpi-net');
     kpiNet.textContent = '';
-    const netRow = createEl('div', 'kpi-amount-row primary-row tabular');
+    const delta = calculateNetWorthDailyDelta(agg.netWorthHkdCents, state.netWorthHistory, todayStr, agg.stockDailyChangeHkdCents);
+    const tickCls = ui.lastAssetsNetWorthCents !== null && ui.lastAssetsNetWorthCents !== agg.netWorthHkdCents
+      ? (agg.netWorthHkdCents > ui.lastAssetsNetWorthCents ? ' forbes-tick-up' : ' forbes-tick-down')
+      : '';
+    ui.lastAssetsNetWorthCents = agg.netWorthHkdCents;
+    const netRow = createEl('div', `kpi-amount-row primary-row tabular${tickCls}`);
     netRow.appendChild(createEl('span', 'kpi-curr-tag', 'HKD'));
     netRow.appendChild(createEl('span', '', formatMoney(agg.netWorthHkdCents, 'HKD')));
     kpiNet.appendChild(netRow);
+    kpiNet.appendChild(buildForbesDeltaBadge(delta, { compact: false }));
     kpiNet.appendChild(createEl('div', 'kpi-hkd-ref tabular', `總資產 ${formatMoney(agg.grossTotalHkdCents, 'HKD')}｜負債(按揭) ${formatMoney(agg.liabilitiesHkdCents, 'HKD')}`));
 
     // KPI 2: Liquid + Active Deposits
@@ -5755,13 +6081,13 @@
 
               const tdBuy = document.createElement('td');
               tdBuy.appendChild(createEl('div', 'tabular', a.buyDate));
-              tdBuy.appendChild(createEl('div', 'deposit-note-sub tabular', `${a.shares} 股${a.feesCents > 0 ? ` · 費 ${formatMoney(a.feesCents, a.currency)}` : ''}`));
+              tdBuy.appendChild(createEl('div', 'deposit-note-sub tabular', `${uiMaskAmounts ? '••••' : a.shares} 股${a.feesCents > 0 ? ` · 費 ${formatMoney(a.feesCents, a.currency)}` : ''}`));
               tr.appendChild(tdBuy);
 
-              tr.appendChild(createEl('td', 'num-col', `${a.currency} ${a.buyPrice}`));
+              tr.appendChild(createEl('td', 'num-col', uiMaskAmounts ? `${a.currency} ••••` : `${a.currency} ${a.buyPrice}`));
 
               const tdClose = document.createElement('td', 'num-col');
-              tdClose.appendChild(createEl('div', '', `${a.currency} ${a.closePrice}`));
+              tdClose.appendChild(createEl('div', '', uiMaskAmounts ? `${a.currency} ••••` : `${a.currency} ${a.closePrice}`));
               tdClose.appendChild(createEl('div', 'deposit-note-sub', a.closePriceDate || ''));
               tr.appendChild(tdClose);
 
@@ -5901,9 +6227,9 @@
               tdN.appendChild(top);
               const subParts = [];
               if (isCrypto) {
-                subParts.push(`持有 ${formatCryptoQty(a.cryptoQuantity)} ${m.crypto.symbol}`);
+                subParts.push(`持有 ${dispCryptoQty(a.cryptoQuantity)} ${m.crypto.symbol}`);
                 if (m.crypto.currentUnitPrice !== null) {
-                  subParts.push(`現價 ≈ ${a.currency} ${m.crypto.currentUnitPrice.toFixed(m.crypto.currentUnitPrice < 1 ? 6 : 2)}`);
+                  subParts.push(`現價 ≈ ${a.currency} ${uiMaskAmounts ? '••••' : m.crypto.currentUnitPrice.toFixed(m.crypto.currentUnitPrice < 1 ? 6 : 2)}`);
                 }
               }
               if (a.buyDate) subParts.push(`購入：${a.buyDate}`);
@@ -5915,7 +6241,7 @@
               if (m.hasCostBasis) {
                 tdCost.appendChild(createEl('div', '', formatMoney(a.costCents, a.currency)));
                 if (isCrypto && m.crypto.avgBuyPrice !== null) {
-                  tdCost.appendChild(createEl('div', 'deposit-note-sub tabular', `均價 ≈ ${a.currency} ${m.crypto.avgBuyPrice.toFixed(m.crypto.avgBuyPrice < 1 ? 6 : 2)}`));
+                  tdCost.appendChild(createEl('div', 'deposit-note-sub tabular', `均價 ≈ ${a.currency} ${uiMaskAmounts ? '••••' : m.crypto.avgBuyPrice.toFixed(m.crypto.avgBuyPrice < 1 ? 6 : 2)}`));
                 }
               } else {
                 tdCost.textContent = '—';
@@ -5940,9 +6266,9 @@
               const tdStake = createEl('td', 'num-col');
               if (isCrypto && m.crypto.isStaking && m.crypto.apyPct > 0) {
                 tdStake.appendChild(createEl('div', 'pnl-up', `年 +${formatMoney(m.crypto.annualInterestCents, a.currency)}`));
-                tdStake.appendChild(createEl('div', 'deposit-note-sub tabular', `+${formatCryptoQty(m.crypto.annualRewardQty)} ${m.crypto.symbol}/年 · 月 ${formatMoney(m.crypto.monthlyInterestCents, a.currency)}`));
+                tdStake.appendChild(createEl('div', 'deposit-note-sub tabular', `+${dispCryptoQty(m.crypto.annualRewardQty)} ${m.crypto.symbol}/年 · 月 ${formatMoney(m.crypto.monthlyInterestCents, a.currency)}`));
                 if (m.crypto.stakingDays !== null) {
-                  tdStake.appendChild(createEl('div', 'deposit-note-sub tabular', `已質押 ${m.crypto.stakingDays} 天 · 累計 +${formatCryptoQty(m.crypto.accruedRewardQty)} ${m.crypto.symbol}`));
+                  tdStake.appendChild(createEl('div', 'deposit-note-sub tabular', `已質押 ${m.crypto.stakingDays} 天 · 累計 +${dispCryptoQty(m.crypto.accruedRewardQty)} ${m.crypto.symbol}`));
                 } else {
                   tdStake.appendChild(createEl('div', 'deposit-note-sub tabular', `日均 +${formatMoney(m.crypto.dailyInterestCents, a.currency)}`));
                 }
@@ -6403,11 +6729,15 @@
       state.recurringRules = [...state.recurringRules, ...demo.recurringRules];
       state.passiveIncomes = [...(state.passiveIncomes || []), ...(demo.passiveIncomes || [])];
       state.assets = [...(state.assets || []), ...(demo.assets || [])];
+      if (!Array.isArray(state.netWorthHistory) || state.netWorthHistory.length === 0) {
+        state.netWorthHistory = demo.netWorthHistory || [];
+      }
     } else {
       state.transactions = demo.transactions;
       state.recurringRules = demo.recurringRules;
       state.passiveIncomes = demo.passiveIncomes || [];
       state.assets = demo.assets || [];
+      state.netWorthHistory = demo.netWorthHistory || [];
     }
     saveState();
     closeModal('modal-demo');
@@ -6478,9 +6808,315 @@
     setExportFeedback(`已匯出 ${allItems.length} 筆紀錄（含展開的固定項目與繳費狀態）為 CSV。`);
   }
 
-  function handleExportJson() {
-    triggerDownload(JSON.stringify(state, null, 2), `ledger_backup_${todayStr}.json`, 'application/json;charset=utf-8');
-    setExportFeedback('已匯出 JSON 備份檔案（含單次紀錄、固定規則與繳費紀錄）。');
+  function hasFileSystemAccess() {
+    return typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function';
+  }
+
+  function openBackupIdb() {
+    return new Promise((resolve, reject) => {
+      try {
+        if (typeof indexedDB === 'undefined') { reject(new Error('No IDB')); return; }
+        const req = indexedDB.open('hk_ledger_backup_db', 1);
+        req.onupgradeneeded = () => {
+          if (!req.result.objectStoreNames.contains('handles')) {
+            req.result.createObjectStore('handles');
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error || new Error('IDB error'));
+      } catch (err) {
+        reject(err);
+      }
+    });
+  }
+
+  async function idbSaveBackupHandle(handle) {
+    try {
+      const db = await openBackupIdb();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction('handles', 'readwrite');
+        tx.objectStore('handles').put(handle, 'backup_json');
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      db.close();
+    } catch {}
+  }
+
+  async function idbLoadBackupHandle() {
+    try {
+      const db = await openBackupIdb();
+      const handle = await new Promise((resolve, reject) => {
+        const tx = db.transaction('handles', 'readonly');
+        const req = tx.objectStore('handles').get('backup_json');
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => reject(req.error);
+      });
+      db.close();
+      return handle;
+    } catch {
+      return null;
+    }
+  }
+
+  async function idbClearBackupHandle() {
+    try {
+      const db = await openBackupIdb();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction('handles', 'readwrite');
+        tx.objectStore('handles').delete('backup_json');
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      db.close();
+    } catch {}
+  }
+
+  function loadAutoBackupSnapshots() {
+    try {
+      const raw = localStorage.getItem(AUTO_BACKUP_SNAPSHOTS_KEY);
+      if (!raw) return [];
+      const arr = JSON.parse(raw);
+      return Array.isArray(arr) ? arr.filter((s) => s && typeof s.payload === 'string' && s.at) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveAutoBackupSnapshot(payloadStr) {
+    try {
+      const now = Date.now();
+      const snaps = loadAutoBackupSnapshots();
+      snaps.unshift({
+        id: `snap_${now}`,
+        at: now,
+        label: formatLocalDateTime(new Date(now)),
+        payload: payloadStr,
+      });
+      localStorage.setItem(AUTO_BACKUP_SNAPSHOTS_KEY, JSON.stringify(snaps.slice(0, 8)));
+    } catch {}
+  }
+
+  async function writeBackupToHandle(handle, payloadStr) {
+    const writable = await handle.createWritable();
+    await writable.write(payloadStr);
+    await writable.close();
+  }
+
+  async function pickLocalBackupFile() {
+    if (!hasFileSystemAccess()) {
+      try { localStorage.setItem(FIRST_VISIT_PROMPTED_KEY, '1'); } catch {}
+      const banner = document.getElementById('first-visit-backup-banner');
+      if (banner) banner.hidden = true;
+      handleExportJson({ fromNavBar: true });
+      await runAutoBackup({ trigger: 'fallback', silent: true });
+      showToast('此瀏覽器不支援背景覆寫檔案；已下載初始備份 JSON 並啟用每 30 分鐘瀏覽器快照（建議使用桌面 Chrome／Edge 連結本機檔）');
+      return;
+    }
+    try {
+      const handle = await window.showSaveFilePicker({
+        suggestedName: 'personal-ledger-backup.json',
+        types: [{ description: 'JSON 備份檔案', accept: { 'application/json': ['.json'] } }],
+      });
+      autoBackupFileHandle = handle;
+      await idbSaveBackupHandle(handle);
+      if (!state.backupSettings) state.backupSettings = { ...DEFAULT_BACKUP_SETTINGS };
+      state.backupSettings.lastBackupFileName = handle.name || 'personal-ledger-backup.json';
+      try { localStorage.setItem(FIRST_VISIT_PROMPTED_KEY, '1'); } catch {}
+      const firstBanner = document.getElementById('first-visit-backup-banner');
+      const reauthBanner = document.getElementById('autobackup-reauth-banner');
+      if (firstBanner) firstBanner.hidden = true;
+      if (reauthBanner) reauthBanner.hidden = true;
+      await runAutoBackup({ trigger: 'link', silent: true });
+      showToast(`已建立自動備份檔「${state.backupSettings.lastBackupFileName}」，之後每 30 分鐘自動存檔`);
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      showToast('無法建立本機備份檔連結，已繼續保留瀏覽器自動快照');
+    }
+  }
+
+  async function reauthLocalBackupFile() {
+    if (!autoBackupFileHandle) { await pickLocalBackupFile(); return; }
+    try {
+      const perm = await autoBackupFileHandle.requestPermission({ mode: 'readwrite' });
+      if (perm === 'granted') {
+        const reauthBanner = document.getElementById('autobackup-reauth-banner');
+        if (reauthBanner) reauthBanner.hidden = true;
+        await runAutoBackup({ trigger: 'reauth', silent: false });
+      } else {
+        showToast('未獲授權寫入本機備份檔，請重新選擇或點擊授權');
+      }
+    } catch {
+      showToast('授權失敗，請重新選擇本機備份檔');
+    }
+  }
+
+  async function unlinkLocalBackupFile() {
+    autoBackupFileHandle = null;
+    await idbClearBackupHandle();
+    if (!state.backupSettings) state.backupSettings = { ...DEFAULT_BACKUP_SETTINGS };
+    state.backupSettings.lastBackupFileName = '';
+    saveState();
+    const reauthBanner = document.getElementById('autobackup-reauth-banner');
+    if (reauthBanner) reauthBanner.hidden = true;
+    renderAutoBackupPanel();
+    showToast('已解除本機備份檔案連結（仍保留每 30 分鐘瀏覽器快照）');
+  }
+
+  async function runAutoBackup({ trigger = 'timer', silent = false } = {}) {
+    syncTodayNetWorthSnapshot();
+    const payloadStr = JSON.stringify(buildBackupPayload(state), null, 2);
+    saveAutoBackupSnapshot(payloadStr);
+    let wroteToFile = false;
+    if (autoBackupFileHandle) {
+      try {
+        let perm = 'granted';
+        if (typeof autoBackupFileHandle.queryPermission === 'function') {
+          perm = await autoBackupFileHandle.queryPermission({ mode: 'readwrite' });
+        }
+        if (perm === 'granted') {
+          await writeBackupToHandle(autoBackupFileHandle, payloadStr);
+          wroteToFile = true;
+          const rb = document.getElementById('autobackup-reauth-banner');
+          if (rb) rb.hidden = true;
+        } else if (perm === 'prompt' && trigger === 'timer') {
+          const rb = document.getElementById('autobackup-reauth-banner');
+          const rt = document.getElementById('autobackup-reauth-text');
+          if (rt) rt.textContent = `檔案「${autoBackupFileHandle.name || state.backupSettings.lastBackupFileName || 'backup.json'}」需要一鍵重新授權，以恢復每 30 分鐘自動寫入。`;
+          if (rb) rb.hidden = false;
+        }
+      } catch {}
+    }
+    if (!state.backupSettings) state.backupSettings = { ...DEFAULT_BACKUP_SETTINGS };
+    state.backupSettings.lastBackupAt = Date.now();
+    saveState();
+    renderAutoBackupPanel();
+    if (!silent) {
+      showToast(wroteToFile ? `已自動存檔至「${autoBackupFileHandle.name}」` : '已儲存本機瀏覽器自動備份快照');
+    }
+  }
+
+  function renderAutoBackupPanel() {
+    const chk = document.getElementById('toggle-autobackup-enabled');
+    const stEl = document.getElementById('autobackup-status-text');
+    const unlinkBtn = document.getElementById('btn-unlink-backup-file');
+    const listEl = document.getElementById('autobackup-snapshots-list');
+    if (!stEl || !listEl) return;
+
+    const bs = state.backupSettings || DEFAULT_BACKUP_SETTINGS;
+    if (chk) chk.checked = bs.autoBackupEnabled !== false;
+    if (unlinkBtn) unlinkBtn.hidden = !(autoBackupFileHandle || bs.lastBackupFileName);
+
+    const lastStr = bs.lastBackupAt ? formatLocalDateTime(new Date(bs.lastBackupAt)) : '尚未執行';
+    const nextStr = bs.autoBackupEnabled !== false
+      ? formatLocalDateTime(new Date((bs.lastBackupAt || Date.now()) + AUTO_BACKUP_INTERVAL_MS))
+      : '已暫停';
+    const fileDesc = autoBackupFileHandle
+      ? `已連結本機檔案：${autoBackupFileHandle.name}`
+      : bs.lastBackupFileName
+      ? `曾連結檔案：${bs.lastBackupFileName}（需重新授權或重選）`
+      : hasFileSystemAccess()
+      ? '尚未連結本機檔案（點擊上方按鈕即可建立並每 30 分鐘自動覆寫）'
+      : '此瀏覽器不支援背景覆寫本機檔案，將自動保存於瀏覽器快照。';
+    stEl.textContent = `${fileDesc}｜上次備份：${lastStr}｜下次自動存檔：${nextStr}`;
+
+    const snaps = loadAutoBackupSnapshots();
+    listEl.textContent = '';
+    if (snaps.length === 0) {
+      listEl.appendChild(createEl('div', 'subtle-note', '暫無瀏覽器自動快照紀錄（可按「立即自動存檔」建立）。'));
+      return;
+    }
+    for (const s of snaps) {
+      const row = createEl('div', 'autobackup-snap-row tabular');
+      row.appendChild(createEl('span', '', `快照 · ${s.label}`));
+      const acts = createEl('div', 'autobackup-snap-actions');
+      const dl = createEl('button', 'row-btn', '下載 JSON');
+      dl.type = 'button';
+      dl.addEventListener('click', () => {
+        triggerDownload(s.payload, `ledger_snapshot_${formatFilenameTimestamp(new Date(s.at))}.json`, 'application/json;charset=utf-8');
+        showToast('已下載自動快照 JSON');
+      });
+      const rs = createEl('button', 'row-btn', '還原');
+      rs.type = 'button';
+      rs.addEventListener('click', () => {
+        try {
+          const res = validateImportedState(JSON.parse(s.payload));
+          if (!res.valid) { setExportFeedback(`還原失敗：${res.error}`, true); return; }
+          state = res.data;
+          syncPrivacyUi();
+          saveState();
+          renderCurrentView();
+          renderFormState();
+          setExportFeedback(`已還原 ${s.label} 的自動備份快照。`);
+          showToast(`已還原 ${s.label} 的快照`);
+        } catch {
+          setExportFeedback('還原失敗：快照格式無效。', true);
+        }
+      });
+      acts.appendChild(dl);
+      acts.appendChild(rs);
+      row.appendChild(acts);
+      listEl.appendChild(row);
+    }
+  }
+
+  async function initAutoBackup() {
+    const firstBanner = document.getElementById('first-visit-backup-banner');
+    const setupBtn = document.getElementById('btn-first-setup-backup-path');
+    if (setupBtn && !hasFileSystemAccess()) {
+      setupBtn.textContent = '下載初始備份 JSON';
+    }
+    const handle = await idbLoadBackupHandle();
+    if (handle) {
+      autoBackupFileHandle = handle;
+      let perm = 'prompt';
+      try {
+        if (typeof handle.queryPermission === 'function') {
+          perm = await handle.queryPermission({ mode: 'readwrite' });
+        }
+      } catch {}
+      if (perm === 'prompt') {
+        const rb = document.getElementById('autobackup-reauth-banner');
+        const rt = document.getElementById('autobackup-reauth-text');
+        if (rt) rt.textContent = `檔案「${handle.name || 'personal-ledger-backup.json'}」需要一鍵重新授權，以恢復每 30 分鐘自動存檔。`;
+        if (rb) rb.hidden = false;
+      }
+    } else {
+      let prompted = false;
+      try { prompted = Boolean(localStorage.getItem(FIRST_VISIT_PROMPTED_KEY)); } catch {}
+      if (!prompted && firstBanner) firstBanner.hidden = false;
+    }
+
+    if (autoBackupTimerId) clearInterval(autoBackupTimerId);
+    autoBackupTimerId = setInterval(() => {
+      if (state.backupSettings && state.backupSettings.autoBackupEnabled === false) return;
+      runAutoBackup({ trigger: 'timer', silent: true });
+    }, AUTO_BACKUP_INTERVAL_MS);
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') return;
+      if (state.backupSettings && state.backupSettings.autoBackupEnabled === false) return;
+      const last = (state.backupSettings && state.backupSettings.lastBackupAt) || 0;
+      if (Date.now() - last >= AUTO_BACKUP_INTERVAL_MS) {
+        runAutoBackup({ trigger: 'timer', silent: true });
+      }
+    });
+    renderAutoBackupPanel();
+  }
+
+  function handleExportJson({ fromNavBar = false } = {}) {
+    syncTodayNetWorthSnapshot();
+    const payload = buildBackupPayload(state);
+    triggerDownload(JSON.stringify(payload, null, 2), `ledger_backup_${formatFilenameTimestamp(new Date())}.json`, 'application/json;charset=utf-8');
+    if (!state.backupSettings) state.backupSettings = { ...DEFAULT_BACKUP_SETTINGS };
+    state.backupSettings.lastBackupAt = Date.now();
+    saveState();
+    renderAutoBackupPanel();
+    const modal = document.getElementById('modal-export');
+    if (modal && !modal.hidden) {
+      setExportFeedback('已匯出完整備份 JSON（含單次紀錄、固定規則、定存、資產、淨值歷史與設定）。');
+    }
+    if (fromNavBar) showToast('已一鍵匯出完整備份 JSON');
   }
 
   function handleImportJson(e) {
@@ -6493,9 +7129,11 @@
         const res = validateImportedState(JSON.parse(String(reader.result)));
         if (!res.valid) { setExportFeedback(`匯入失敗：${res.error}`, true); return; }
         state = res.data;
+        syncPrivacyUi();
         saveState();
         renderCurrentView();
         renderFormState();
+        renderAutoBackupPanel();
         setExportFeedback(`已成功匯入 ${state.transactions.length} 筆紀錄、${state.recurringRules.length} 項固定收支、${(state.passiveIncomes || []).length} 筆定存及 ${(state.assets || []).length} 項資產。`);
         showToast('已成功匯入備份資料');
       } catch { setExportFeedback('匯入失敗：無法解析 JSON 檔案內容。', true); }
@@ -6852,15 +7490,63 @@
     });
 
     // Header actions
+    document.getElementById('btn-privacy-toggle').addEventListener('click', toggleGlobalPrivacy);
+    document.getElementById('btn-quick-backup-json').addEventListener('click', () => handleExportJson({ fromNavBar: true }));
     document.getElementById('btn-load-demo').addEventListener('click', handleDemoRequest);
     document.getElementById('btn-fx-settings').addEventListener('click', openFxModal);
     document.getElementById('btn-export-import').addEventListener('click', () => {
       document.getElementById('export-import-feedback').hidden = true;
       document.getElementById('clear-all-confirm').hidden = true;
       document.getElementById('btn-clear-all-step1').hidden = false;
+      renderAutoBackupPanel();
       openModal('modal-export');
     });
     document.getElementById('btn-theme-toggle').addEventListener('click', toggleTheme);
+
+    // Home overview strip toggles & jumps
+    document.getElementById('btn-toggle-home-networth').addEventListener('click', () => {
+      if (isAmountsHidden()) { showToast('已啟用頂部「一鍵隱藏全部銀碼」，請按「顯示銀碼」解除'); return; }
+      if (!state.privacySettings) state.privacySettings = { ...DEFAULT_PRIVACY_SETTINGS };
+      state.privacySettings.hideHomeNetWorth = !state.privacySettings.hideHomeNetWorth;
+      saveState();
+      renderHomeOverviewStrip();
+    });
+    document.getElementById('btn-toggle-home-cashflow').addEventListener('click', () => {
+      if (isAmountsHidden()) { showToast('已啟用頂部「一鍵隱藏全部銀碼」，請按「顯示銀碼」解除'); return; }
+      if (!state.privacySettings) state.privacySettings = { ...DEFAULT_PRIVACY_SETTINGS };
+      state.privacySettings.hideHomeCashflow = !state.privacySettings.hideHomeCashflow;
+      saveState();
+      renderHomeOverviewStrip();
+    });
+    document.getElementById('btn-home-goto-assets').addEventListener('click', () => switchTab('assets'));
+    document.getElementById('btn-home-goto-summary').addEventListener('click', () => {
+      ui.summaryScope = 'month';
+      ui.summaryYear = todayDateObj.getFullYear();
+      ui.summaryMonth = todayDateObj.getMonth();
+      switchTab('summary');
+    });
+
+    // Auto-backup banners & panel controls
+    document.getElementById('btn-first-setup-backup-path').addEventListener('click', pickLocalBackupFile);
+    document.getElementById('btn-first-dismiss-backup').addEventListener('click', () => {
+      try { localStorage.setItem(FIRST_VISIT_PROMPTED_KEY, '1'); } catch {}
+      document.getElementById('first-visit-backup-banner').hidden = true;
+      showToast('已暫時略過；你隨時可於「匯出 / 匯入」設定本機自動備份路徑');
+    });
+    document.getElementById('btn-reauth-backup-file').addEventListener('click', reauthLocalBackupFile);
+    document.getElementById('btn-dismiss-reauth-banner').addEventListener('click', () => {
+      document.getElementById('autobackup-reauth-banner').hidden = true;
+    });
+    document.getElementById('toggle-autobackup-enabled').addEventListener('change', (e) => {
+      if (!state.backupSettings) state.backupSettings = { ...DEFAULT_BACKUP_SETTINGS };
+      state.backupSettings.autoBackupEnabled = e.target.checked;
+      saveState();
+      renderAutoBackupPanel();
+      showToast(e.target.checked ? '已啟用每 30 分鐘自動存檔' : '已暫停每 30 分鐘自動存檔');
+    });
+    document.getElementById('btn-pick-backup-file').addEventListener('click', pickLocalBackupFile);
+    document.getElementById('btn-run-autobackup-now').addEventListener('click', () => runAutoBackup({ trigger: 'manual', silent: false }));
+    document.getElementById('btn-unlink-backup-file').addEventListener('click', unlinkLocalBackupFile);
 
     // Mobile drawer
     const drawer = document.getElementById('mobile-menu-drawer');
@@ -6870,6 +7556,8 @@
       drawer.hidden = !willOpen;
       menuBtn.setAttribute('aria-expanded', String(willOpen));
     });
+    document.getElementById('mobile-btn-privacy').addEventListener('click', () => { drawer.hidden = true; toggleGlobalPrivacy(); });
+    document.getElementById('mobile-btn-quick-backup').addEventListener('click', () => { drawer.hidden = true; handleExportJson({ fromNavBar: true }); });
     document.getElementById('mobile-btn-demo').addEventListener('click', () => { drawer.hidden = true; handleDemoRequest(); });
     document.getElementById('mobile-btn-fx').addEventListener('click', () => { drawer.hidden = true; openFxModal(); });
     document.getElementById('mobile-btn-export').addEventListener('click', () => {
@@ -6877,6 +7565,7 @@
       document.getElementById('export-import-feedback').hidden = true;
       document.getElementById('clear-all-confirm').hidden = true;
       document.getElementById('btn-clear-all-step1').hidden = false;
+      renderAutoBackupPanel();
       openModal('modal-export');
     });
     document.getElementById('mobile-btn-theme').addEventListener('click', () => { drawer.hidden = true; toggleTheme(); });
@@ -7065,7 +7754,7 @@
     document.getElementById('passive-form').addEventListener('submit', handlePassiveFormSubmit);
     document.getElementById('btn-settle-confirm').addEventListener('click', () => confirmSettleDeposit({ renewAfter: false }));
     document.getElementById('btn-settle-and-renew').addEventListener('click', () => confirmSettleDeposit({ renewAfter: true }));
-    document.getElementById('btn-export-json').addEventListener('click', handleExportJson);
+    document.getElementById('btn-export-json').addEventListener('click', () => handleExportJson({ fromNavBar: false }));
     document.getElementById('input-import-json').addEventListener('change', handleImportJson);
 
     document.getElementById('btn-clear-all-step1').addEventListener('click', () => {
@@ -7081,6 +7770,7 @@
       state.recurringRules = [];
       state.passiveIncomes = [];
       state.assets = [];
+      state.netWorthHistory = [];
       saveState();
       document.getElementById('clear-all-confirm').hidden = true;
       document.getElementById('btn-clear-all-step1').hidden = false;
@@ -7098,10 +7788,13 @@
 
   function init() {
     initTheme();
+    syncPrivacyUi();
+    syncTodayNetWorthSnapshot();
     document.getElementById('tx-date').value = ui.selectedDate;
     bindEvents();
     renderFormState();
     renderCurrentView();
+    initAutoBackup();
   }
 
   init();

@@ -77,6 +77,25 @@
         </nav>
 
         <div class="header-actions" id="header-actions">
+          <button type="button" id="btn-privacy-toggle" class="util-btn" title="一鍵隱藏／顯示所有銀碼" aria-label="一鍵隱藏／顯示所有銀碼" aria-pressed="false">
+            <svg id="icon-eye-open" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+              <circle cx="12" cy="12" r="3"></circle>
+            </svg>
+            <svg id="icon-eye-off" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+              <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path>
+              <line x1="1" y1="1" x2="23" y2="23"></line>
+            </svg>
+            <span id="privacy-toggle-label" class="btn-label">隱藏銀碼</span>
+          </button>
+          <button type="button" id="btn-quick-backup-json" class="util-btn" title="一鍵匯出完整備份 JSON">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path>
+              <polyline points="17 21 17 13 7 13 7 21"></polyline>
+              <polyline points="7 3 7 8 15 8"></polyline>
+            </svg>
+            <span class="btn-label">備份 JSON</span>
+          </button>
           <button type="button" id="btn-load-demo" class="util-btn" title="載入多貨幣及固定收支示範紀錄">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 2v4"></path><path d="M12 18v4"></path><path d="M4.93 4.93l2.83 2.83"></path><path d="M16.24 16.24l2.83 2.83"></path><path d="M2 12h4"></path><path d="M18 12h4"></path><path d="M4.93 19.07l2.83-2.83"></path><path d="M16.24 7.76l2.83-2.83"></path>
@@ -118,6 +137,8 @@
 
       <!-- Mobile collapsible utility menu -->
       <div class="mobile-menu-drawer" id="mobile-menu-drawer" hidden>
+        <button type="button" id="mobile-btn-privacy" class="drawer-item">隱藏／顯示所有銀碼</button>
+        <button type="button" id="mobile-btn-quick-backup" class="drawer-item">一鍵匯出完整備份 JSON</button>
         <button type="button" id="mobile-btn-demo" class="drawer-item">載入示範資料</button>
         <button type="button" id="mobile-btn-fx" class="drawer-item">匯率設定</button>
         <button type="button" id="mobile-btn-export" class="drawer-item">匯出 / 匯入資料</button>
@@ -126,6 +147,28 @@
     </header>
 
     <main class="main-container">
+      <!-- First-Visit Auto-Backup Path Setup & Session Re-Auth Banners -->
+      <section id="first-visit-backup-banner" class="autobackup-banner" aria-label="首次設定自動備份" hidden>
+        <div class="autobackup-banner-text">
+          <strong>建議先設定自動備份 JSON 檔案路徑</strong>
+          <span>每次啟動可自動每 30 分鐘存檔至你選擇的本機檔案（桌面 Chrome／Edge 支援），並同時保留最近 8 份瀏覽器內自動快照。</span>
+        </div>
+        <div class="autobackup-banner-actions">
+          <button type="button" id="btn-first-setup-backup-path" class="btn-primary compact-btn">建立本機備份檔 (.json)</button>
+          <button type="button" id="btn-first-dismiss-backup" class="btn-secondary compact-btn">稍後設定</button>
+        </div>
+      </section>
+      <section id="autobackup-reauth-banner" class="autobackup-banner is-reauth" aria-label="自動備份授權恢復" hidden>
+        <div class="autobackup-banner-text">
+          <strong>本機自動備份檔案需要一鍵重新授權</strong>
+          <span id="autobackup-reauth-text">請重新授權以恢復每 30 分鐘自動存檔至本機 JSON 檔案。</span>
+        </div>
+        <div class="autobackup-banner-actions">
+          <button type="button" id="btn-reauth-backup-file" class="btn-primary compact-btn">立即恢復自動存檔</button>
+          <button type="button" id="btn-dismiss-reauth-banner" class="btn-secondary compact-btn">暫時略過</button>
+        </div>
+      </section>
+
       <!-- Global Reminder Center -->
       <section id="reminder-center" class="reminder-center" aria-label="重要提示" hidden>
         <button type="button" id="alert-monthly-bills" class="reminder-strip is-bills" hidden></button>
@@ -134,6 +177,38 @@
 
       <!-- Tab 1: Daily View -->
       <section id="view-daily" class="view-section is-active" aria-labelledby="tab-daily">
+        <!-- Home Overview Two-Card Strip (above calendar/date) -->
+        <section id="home-overview-strip" class="home-overview-strip" aria-label="主頁淨資產與本月現金流總覽">
+          <article class="panel home-stat-card">
+            <div class="home-stat-head">
+              <div class="home-stat-title-wrap">
+                <span class="dot dot-maturity" aria-hidden="true"></span>
+                <span>淨資產總值</span>
+                <span class="home-stat-tag">折算港幣</span>
+              </div>
+              <div class="home-stat-actions">
+                <button type="button" id="btn-toggle-home-networth" class="home-eye-btn" aria-pressed="false">隱藏</button>
+                <button type="button" id="btn-home-goto-assets" class="home-jump-btn">詳情 →</button>
+              </div>
+            </div>
+            <div id="home-networth-value" class="home-stat-body tabular"></div>
+          </article>
+          <article class="panel home-stat-card">
+            <div class="home-stat-head">
+              <div class="home-stat-title-wrap">
+                <span class="dot dot-expense" aria-hidden="true"></span>
+                <span>本月現金流</span>
+                <span id="home-cashflow-month-tag" class="home-stat-tag">期內總支出</span>
+              </div>
+              <div class="home-stat-actions">
+                <button type="button" id="btn-toggle-home-cashflow" class="home-eye-btn" aria-pressed="false">隱藏</button>
+                <button type="button" id="btn-home-goto-summary" class="home-jump-btn">統計 →</button>
+              </div>
+            </div>
+            <div id="home-cashflow-value" class="home-stat-body tabular"></div>
+          </article>
+        </section>
+
         <div class="daily-layout">
           <!-- Left Column: Calendar + Quick Add / Edit Form -->
           <aside class="sidebar-col">
@@ -1339,6 +1414,22 @@
         <button type="button" class="icon-btn subtle" data-close-modal="modal-export" aria-label="關閉">✕</button>
       </div>
       <div class="modal-body stack-md">
+        <div id="autobackup-panel" class="autobackup-panel">
+          <div class="autobackup-panel-head">
+            <strong class="action-title">每 30 分鐘自動存檔與本機備份路徑</strong>
+            <label class="toggle-inline">
+              <input type="checkbox" id="toggle-autobackup-enabled" checked />
+              <span>啟用每 30 分鐘自動存檔</span>
+            </label>
+          </div>
+          <p id="autobackup-status-text" class="autobackup-status tabular">尚未連結本機檔案，目前自動備份只儲存於瀏覽器快照。</p>
+          <div class="autobackup-actions">
+            <button type="button" id="btn-pick-backup-file" class="btn-primary compact-btn">建立／更換本機備份檔 (.json)</button>
+            <button type="button" id="btn-run-autobackup-now" class="btn-secondary compact-btn">立即自動存檔</button>
+            <button type="button" id="btn-unlink-backup-file" class="text-btn" hidden>解除檔案連結</button>
+          </div>
+          <div id="autobackup-snapshots-list" class="autobackup-snapshots-list"></div>
+        </div>
         <div class="action-block">
           <div>
             <h3 class="action-title">匯出試算表（CSV）</h3>
