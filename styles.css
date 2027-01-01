@@ -2200,6 +2200,30 @@ button {
   flex-shrink: 0;
 }
 
+/* Person / Recipient Badges & Breakdown */
+.person-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background-color: var(--surface-subtle);
+  border: 1px solid var(--border-strong);
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.bar-fill.person {
+  background-color: var(--primary);
+}
+
+.person-chips-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 /* Footer */
 .app-footer {
   max-width: 1240px;

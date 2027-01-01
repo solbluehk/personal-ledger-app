@@ -46,7 +46,19 @@
     { id: 'housing', name: '住屋／管理費', group: '日常消費及其他' },
     { id: 'medical', name: '醫療／保險', group: '日常消費及其他' },
     { id: 'entertainment', name: '娛樂', group: '日常消費及其他' },
+    { id: 'tuition', name: '學費', group: '日常消費及其他' },
+    { id: 'hobby_class', name: '興趣班費用', group: '日常消費及其他' },
+    { id: 'tutoring', name: '補習／教材費', group: '日常消費及其他' },
+    { id: 'allowance', name: '家用／零用錢', group: '日常消費及其他' },
     { id: 'other_expense', name: '其他支出', group: '日常消費及其他' },
+  ];
+
+  const DEFAULT_PEOPLE = [
+    { id: 'self', name: '自己' },
+    { id: 'wife', name: '老婆' },
+    { id: 'daughter', name: '女兒' },
+    { id: 'mother', name: '母親' },
+    { id: 'family', name: '家庭' },
   ];
 
   const WEEKDAYS_ZH = ['日', '一', '二', '三', '四', '五', '六'];
@@ -328,6 +340,7 @@
         currency,
         amountCents,
         categoryId: rule.categoryId,
+        personId: rule.personId || '',
         note,
         baseNote: rule.note || '',
         recurrence: rule.recurrence,
@@ -529,8 +542,8 @@
     return label;
   }
 
-  function generateCsv(transactions, categoryLookupFn, ratesToHKD = DEFAULT_RATES_TO_HKD) {
-    const header = ['日期', '類型', '分類', '貨幣', '金額', '折算港幣(參考)', '固定性', '繳費狀態', '備註'];
+  function generateCsv(transactions, categoryLookupFn, ratesToHKD = DEFAULT_RATES_TO_HKD, personLookupFn = null) {
+    const header = ['日期', '類型', '分類', '對象', '貨幣', '金額', '折算港幣(參考)', '固定性', '繳費狀態', '備註'];
     const sorted = [...transactions].sort((a, b) =>
       a.date === b.date ? (b.createdAt || 0) - (a.createdAt || 0) : b.date.localeCompare(a.date)
     );
@@ -545,8 +558,9 @@
       const recCol = tx.isRecurring
         ? `固定（${formatRecurrenceRuleShort(tx.recurrence, tx.startDate || tx.date)}）`
         : '單次';
+      const personName = personLookupFn && tx.personId ? personLookupFn(tx.personId) : '';
       rows.push(
-        [tx.date, typeLabel, catName, tx.currency, amountDecimal, hkdRefDecimal, recCol, getBillStatusLabel(tx), tx.note || '']
+        [tx.date, typeLabel, catName, personName, tx.currency, amountDecimal, hkdRefDecimal, recCol, getBillStatusLabel(tx), tx.note || '']
           .map(escapeCsvField)
           .join(',')
       );
@@ -611,6 +625,7 @@
             : item.type === 'income'
             ? 'other_income'
             : 'other_expense',
+        personId: typeof item.personId === 'string' ? item.personId : '',
         note: typeof item.note === 'string' ? item.note.slice(0, 120) : '',
         startDate: item.startDate,
         recurrence: {
@@ -654,6 +669,7 @@
             : item.type === 'income'
             ? 'other_income'
             : 'other_expense',
+        personId: typeof item.personId === 'string' ? item.personId : '',
         note: typeof item.note === 'string' ? item.note.slice(0, 120) : '',
         createdAt: Number.isFinite(Number(item.createdAt)) ? Number(item.createdAt) : Date.now(),
       });
@@ -680,6 +696,17 @@
       }
     }
 
+    const customPeople = [];
+    if (Array.isArray(rawObj.customPeople)) {
+      const seenIds = new Set();
+      for (const p of rawObj.customPeople) {
+        if (p && typeof p.id === 'string' && p.id && typeof p.name === 'string' && p.name.trim() && !seenIds.has(p.id)) {
+          seenIds.add(p.id);
+          customPeople.push({ id: p.id, name: p.name.trim().slice(0, 12) });
+        }
+      }
+    }
+
     const ratesToHKD = { ...DEFAULT_RATES_TO_HKD };
     if (rawObj.ratesToHKD && typeof rawObj.ratesToHKD === 'object') {
       for (const code of Object.keys(DEFAULT_RATES_TO_HKD)) {
@@ -695,6 +722,7 @@
         transactions: cleanedTx,
         recurringRules: cleanedRules,
         customCategories,
+        customPeople,
         ratesToHKD,
         showHKDEquivalent: rawObj.showHKDEquivalent !== false,
       },
@@ -753,13 +781,14 @@
     const now = Date.now();
 
     const singleRaw = [
-      { type: 'expense', date: d(1), currency: 'HKD', amountCents: 16850, categoryId: 'water', note: '水務署水費' },
-      { type: 'expense', date: d(Math.max(1, todayNum - 1)), currency: 'HKD', amountCents: 23540, categoryId: 'gas', note: '煤氣費' },
-      { type: 'expense', date: d(4), currency: 'HKD', amountCents: 12500, categoryId: 'food', note: '茶餐廳午市' },
-      { type: 'expense', date: d(6), currency: 'CNY', amountCents: 21500, categoryId: 'shopping', note: '深圳日用品採購' },
-      { type: 'expense', date: d(8), currency: 'HKD', amountCents: 38000, categoryId: 'transport', note: '八達通增值' },
-      { type: 'income', date: d(12), currency: 'CNY', amountCents: 180000, categoryId: 'other_income', note: '退款／兼職收入' },
-      { type: 'expense', date: d(15), currency: 'USD', amountCents: 2990, categoryId: 'entertainment', note: '雲端及串流訂閱' },
+      { type: 'expense', date: d(1), currency: 'HKD', amountCents: 16850, categoryId: 'water', personId: 'family', note: '水務署水費' },
+      { type: 'expense', date: d(Math.max(1, todayNum - 1)), currency: 'HKD', amountCents: 23540, categoryId: 'gas', personId: 'family', note: '煤氣費' },
+      { type: 'expense', date: d(3), currency: 'HKD', amountCents: 120000, categoryId: 'hobby_class', personId: 'daughter', note: '鋼琴興趣班' },
+      { type: 'expense', date: d(4), currency: 'HKD', amountCents: 12500, categoryId: 'food', personId: 'family', note: '茶餐廳午市' },
+      { type: 'expense', date: d(6), currency: 'CNY', amountCents: 21500, categoryId: 'shopping', personId: 'wife', note: '深圳日用品採購' },
+      { type: 'expense', date: d(8), currency: 'HKD', amountCents: 38000, categoryId: 'transport', personId: 'self', note: '八達通增值' },
+      { type: 'income', date: d(12), currency: 'CNY', amountCents: 180000, categoryId: 'other_income', personId: 'self', note: '退款／兼職收入' },
+      { type: 'expense', date: d(15), currency: 'USD', amountCents: 2990, categoryId: 'entertainment', personId: 'self', note: '雲端及串流訂閱' },
     ];
 
     const transactions = singleRaw.map((item, idx) => ({
@@ -807,7 +836,19 @@
       },
       {
         type: 'expense', currency: 'CNY', amountCents: 8800, isVariableAmount: false, excludeFromTotals: false,
-        categoryId: 'mobile', note: '內地電話卡月費', startDate: d(1),
+        categoryId: 'mobile', personId: 'self', note: '內地電話卡月費', startDate: d(1),
+        recurrence: { frequency: 'monthly', interval: 1, intervalUnit: 'month', monthDays: [], endType: 'never', endDate: null, maxCount: null },
+        occurrences: {},
+      },
+      {
+        type: 'expense', currency: 'HKD', amountCents: 280000, isVariableAmount: false, excludeFromTotals: false,
+        categoryId: 'tuition', personId: 'daughter', note: '學校學費', startDate: d(2),
+        recurrence: { frequency: 'monthly', interval: 1, intervalUnit: 'month', monthDays: [], endType: 'until_date', endDate: eoy, maxCount: null },
+        occurrences: {},
+      },
+      {
+        type: 'expense', currency: 'HKD', amountCents: 500000, isVariableAmount: false, excludeFromTotals: false,
+        categoryId: 'allowance', personId: 'mother', note: '母親家用', startDate: d(1),
         recurrence: { frequency: 'monthly', interval: 1, intervalUnit: 'month', monthDays: [], endType: 'never', endDate: null, maxCount: null },
         occurrences: {},
       },
@@ -902,6 +943,8 @@
       buildDemoData,
       buildDemoTransactions,
       DEFAULT_RATES_TO_HKD,
+      DEFAULT_EXPENSE_CATEGORIES,
+      DEFAULT_PEOPLE,
     };
   }
 
@@ -920,6 +963,7 @@
     transactions: [],
     recurringRules: [],
     customCategories: { income: [], expense: [] },
+    customPeople: [],
     ratesToHKD: { ...DEFAULT_RATES_TO_HKD },
     showHKDEquivalent: true,
   });
@@ -947,6 +991,7 @@
     formType: 'expense',
     formCurrency: 'HKD',
     formCategoryId: 'credit_card',
+    formPersonId: '',
     editingId: null,
     editingRuleId: null,
     recFreq: 'none',
@@ -960,6 +1005,7 @@
     recExcludeTotals: false,
     dailyFilterType: 'all',
     dailyFilterCurrency: 'ALL',
+    dailyFilterPerson: 'ALL',
     confirmDeleteId: null,
     confirmDeleteRuleId: null,
     pendingRecAction: null,
@@ -971,6 +1017,7 @@
     searchQuery: '',
     searchType: 'all',
     searchCategory: 'ALL',
+    searchPerson: 'ALL',
     searchCurrency: 'ALL',
     searchStart: '',
     searchEnd: '',
@@ -1004,6 +1051,38 @@
     const list = type ? getCategoriesForType(type) : [...getCategoriesForType('income'), ...getCategoriesForType('expense')];
     const found = list.find((c) => c.id === categoryId);
     return found ? found.name : categoryId;
+  }
+
+  function getPeopleList() {
+    return [...DEFAULT_PEOPLE, ...(state.customPeople || [])];
+  }
+
+  function getPersonName(personId) {
+    if (!personId) return '';
+    const found = getPeopleList().find((p) => p.id === personId);
+    return found ? found.name : '';
+  }
+
+  function populatePersonFilterSelect(selectEl) {
+    if (!selectEl) return;
+    const prev = selectEl.value;
+    selectEl.textContent = '';
+    const addOpt = (value, label) => {
+      const o = createEl('option', '', label);
+      o.value = value;
+      selectEl.appendChild(o);
+    };
+    addOpt('ALL', '全部對象');
+    for (const p of getPeopleList()) addOpt(p.id, p.name);
+    addOpt('NONE', '未標記');
+    const exists = Array.from(selectEl.options).some((o) => o.value === prev);
+    selectEl.value = exists ? prev : 'ALL';
+  }
+
+  function matchesPersonFilter(personId, filterVal) {
+    if (!filterVal || filterVal === 'ALL') return true;
+    if (filterVal === 'NONE') return !personId;
+    return personId === filterVal;
   }
 
   function createEl(tag, className, text) {
@@ -1339,8 +1418,34 @@
 
     document.getElementById('amount-prefix').textContent = (CURRENCIES[ui.formCurrency] || CURRENCIES.HKD).symbol;
 
+    const personLabel = document.getElementById('tx-person-label');
+    if (personLabel) personLabel.textContent = ui.formType === 'expense' ? '對象（花在誰身上）' : '對象／成員';
+
     renderRecurrenceControls();
     renderCategoryChips();
+    renderPersonChips();
+  }
+
+  function renderPersonChips() {
+    const container = document.getElementById('person-chips');
+    if (!container) return;
+    container.textContent = '';
+    const allChoices = [{ id: '', name: '不標記' }, ...getPeopleList()];
+    if (ui.formPersonId && !allChoices.some((p) => p.id === ui.formPersonId)) {
+      ui.formPersonId = '';
+    }
+    for (const p of allChoices) {
+      const active = ui.formPersonId === p.id;
+      const btn = createEl('button', `cat-chip${active ? ' is-active' : ''}`, p.name);
+      btn.type = 'button';
+      btn.dataset.personId = p.id;
+      btn.setAttribute('aria-pressed', String(active));
+      btn.addEventListener('click', () => {
+        ui.formPersonId = p.id;
+        renderPersonChips();
+      });
+      container.appendChild(btn);
+    }
   }
 
   function updateAmountHint() {
@@ -1418,6 +1523,10 @@
     const info = createEl('div', 'tx-info');
     const topLine = createEl('div', 'tx-top-line');
     topLine.appendChild(createEl('span', `tx-cat-badge ${tx.type}`, getCategoryName(tx.categoryId, tx.type)));
+    const pName = getPersonName(tx.personId);
+    if (pName) {
+      topLine.appendChild(createEl('span', 'person-badge', pName));
+    }
     if (tx.isRecurring) {
       const recBadge = createEl('span', 'rec-badge', '固定');
       recBadge.title = formatRecurrenceSummary(tx.recurrence, tx.startDate);
@@ -1544,10 +1653,14 @@
     renderKpiValues(document.getElementById('daily-net-totals'), dayAgg.netByCurrency, dayAgg.netHkdCents, 'net', dayAgg.isMultiCurrency);
 
     populateCurrencyFilterSelect(document.getElementById('daily-filter-currency'), dayAgg.activeCurrencies);
+    const dailyPersonSel = document.getElementById('daily-filter-person');
+    populatePersonFilterSelect(dailyPersonSel);
+    ui.dailyFilterPerson = dailyPersonSel.value;
 
     const filtered = dayTxAll.filter((tx) => {
       if (ui.dailyFilterType !== 'all' && tx.type !== ui.dailyFilterType) return false;
       if (ui.dailyFilterCurrency !== 'ALL' && tx.currency !== ui.dailyFilterCurrency) return false;
+      if (!matchesPersonFilter(tx.personId, ui.dailyFilterPerson)) return false;
       return true;
     });
 
@@ -1698,22 +1811,28 @@
     renderKpiValues(document.getElementById('summary-net-totals'), agg.netByCurrency, agg.netHkdCents, 'net', agg.isMultiCurrency);
     renderCategoryBreakdown('expense-breakdown-list', 'expense-breakdown-note', scopedTx, 'expense');
     renderCategoryBreakdown('income-breakdown-list', 'income-breakdown-note', scopedTx, 'income');
+    renderPersonBreakdown(scopedTx);
 
     populateSearchCategoryOptions();
     populateCurrencyFilterSelect(document.getElementById('search-currency'), agg.activeCurrencies);
+    const searchPersonSel = document.getElementById('search-person');
+    populatePersonFilterSelect(searchPersonSel);
+    ui.searchPerson = searchPersonSel.value;
 
     const q = ui.searchQuery.trim().toLowerCase();
     const filtered = scopedTx
       .filter((tx) => {
         if (ui.searchType !== 'all' && tx.type !== ui.searchType) return false;
         if (ui.searchCategory !== 'ALL' && tx.categoryId !== ui.searchCategory) return false;
+        if (!matchesPersonFilter(tx.personId, ui.searchPerson)) return false;
         if (ui.searchCurrency !== 'ALL' && tx.currency !== ui.searchCurrency) return false;
         if (ui.searchStart && tx.date < ui.searchStart) return false;
         if (ui.searchEnd && tx.date > ui.searchEnd) return false;
         if (q) {
           const catName = getCategoryName(tx.categoryId, tx.type).toLowerCase();
+          const pName = getPersonName(tx.personId).toLowerCase();
           const note = (tx.note || '').toLowerCase();
-          if (!catName.includes(q) && !note.includes(q) && !tx.date.includes(q) && !tx.currency.toLowerCase().includes(q)) return false;
+          if (!catName.includes(q) && !pName.includes(q) && !note.includes(q) && !tx.date.includes(q) && !tx.currency.toLowerCase().includes(q)) return false;
         }
         return true;
       })
@@ -1732,6 +1851,57 @@
     }
 
     for (const tx of filtered) listEl.appendChild(renderTransactionRow(tx, { showDateBadge: true }));
+  }
+
+  function renderPersonBreakdown(txs) {
+    const container = document.getElementById('person-breakdown-list');
+    const noteEl = document.getElementById('person-breakdown-note');
+    if (!container || !noteEl) return;
+    container.textContent = '';
+
+    const filtered = txs.filter((tx) => tx.type === 'expense' && !isExcludedFromTotals(tx));
+    if (filtered.length === 0) {
+      noteEl.textContent = '無紀錄';
+      container.appendChild(createEl('p', 'subtle-note', '期內暫無已確定支出紀錄。'));
+      return;
+    }
+
+    const currenciesUsed = Array.from(new Set(filtered.map((t) => t.currency)));
+    const singleCurrency = currenciesUsed.length === 1 ? currenciesUsed[0] : null;
+    noteEl.textContent = singleCurrency ? `以 ${singleCurrency} 計算` : '折算港幣參考';
+
+    const byPerson = new Map();
+    let total = 0;
+
+    for (const tx of filtered) {
+      const val = singleCurrency ? tx.amountCents : toHkdCents(tx.amountCents, tx.currency, state.ratesToHKD);
+      total += val;
+      const key = tx.personId && getPersonName(tx.personId) ? tx.personId : '__none__';
+      const entry = byPerson.get(key) || { key, label: key === '__none__' ? '未標記' : getPersonName(key), count: 0, total: 0 };
+      entry.count += 1;
+      entry.total += val;
+      byPerson.set(key, entry);
+    }
+
+    const displayCurr = singleCurrency || 'HKD';
+    for (const item of Array.from(byPerson.values()).sort((a, b) => b.total - a.total)) {
+      const pct = total > 0 ? Math.round((item.total / total) * 1000) / 10 : 0;
+      const wrap = createEl('div', 'breakdown-item');
+      const head = createEl('div', 'breakdown-item-head');
+      const pSpan = createEl('span', 'breakdown-cat', item.label);
+      pSpan.appendChild(createEl('span', 'breakdown-count tabular', `${item.count} 筆`));
+      const valSpan = createEl('span', 'breakdown-value tabular', formatMoney(item.total, displayCurr));
+      valSpan.appendChild(createEl('span', 'breakdown-pct', `${pct.toFixed(1)}%`));
+      head.appendChild(pSpan);
+      head.appendChild(valSpan);
+      const track = createEl('div', 'bar-track');
+      const fill = createEl('div', 'bar-fill person');
+      fill.style.width = `${Math.max(2, pct)}%`;
+      track.appendChild(fill);
+      wrap.appendChild(head);
+      wrap.appendChild(track);
+      container.appendChild(wrap);
+    }
   }
 
   function renderMonthlyBillsChecklist() {
@@ -1774,6 +1944,8 @@
       left.appendChild(dateBtn);
 
       left.appendChild(createEl('span', `tx-cat-badge ${tx.type}`, getCategoryName(tx.categoryId, tx.type)));
+      const bpName = getPersonName(tx.personId);
+      if (bpName) left.appendChild(createEl('span', 'person-badge', bpName));
       left.appendChild(createEl('span', 'bill-check-name', tx.note || getCategoryName(tx.categoryId, tx.type)));
       if (tx.excludeFromTotals) left.appendChild(createEl('span', 'tag-remind', '僅提醒'));
       if (!tx.isPendingAmount && tx.amountCents === 0) left.appendChild(createEl('span', 'tag-waived', '本期免繳'));
@@ -1866,6 +2038,8 @@
       const main = createEl('div', 'rec-rule-main');
       const titleLine = createEl('div', 'rec-rule-title-line');
       titleLine.appendChild(createEl('span', `tx-cat-badge ${rule.type}`, getCategoryName(rule.categoryId, rule.type)));
+      const rpName = getPersonName(rule.personId);
+      if (rpName) titleLine.appendChild(createEl('span', 'person-badge', rpName));
       titleLine.appendChild(createEl('span', `status-pill is-${status}`, label));
       if (rule.isVariableAmount) titleLine.appendChild(createEl('span', 'rec-badge', '浮動金額'));
       if (rule.excludeFromTotals) titleLine.appendChild(createEl('span', 'tag-remind', '僅提醒'));
@@ -2013,6 +2187,7 @@
     ui.recMaxCount = 12;
     ui.recVariableAmount = false;
     ui.recExcludeTotals = false;
+    ui.formPersonId = '';
     if (!keepDate) document.getElementById('tx-date').value = ui.selectedDate;
     document.getElementById('tx-amount').value = '';
     document.getElementById('tx-note').value = '';
@@ -2069,6 +2244,7 @@
         isVariableAmount: isVar,
         excludeFromTotals: ui.recExcludeTotals,
         categoryId: ui.formCategoryId,
+        personId: ui.formPersonId || '',
         note: noteVal,
         startDate: dateVal,
         recurrence: {
@@ -2120,19 +2296,19 @@
       state.recurringRules = state.recurringRules.filter((r) => r.id !== ui.editingRuleId);
       state.transactions.push({
         id: `tx_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        type: ui.formType, date: dateVal, currency: ui.formCurrency, amountCents, categoryId: ui.formCategoryId, note: noteVal, createdAt: Date.now(),
+        type: ui.formType, date: dateVal, currency: ui.formCurrency, amountCents, categoryId: ui.formCategoryId, personId: ui.formPersonId || '', note: noteVal, createdAt: Date.now(),
       });
       showToast('已將固定項目轉為單次紀錄');
     } else if (ui.editingId) {
       const idx = state.transactions.findIndex((t) => t.id === ui.editingId);
       if (idx !== -1) {
-        state.transactions[idx] = { ...state.transactions[idx], type: ui.formType, date: dateVal, currency: ui.formCurrency, amountCents, categoryId: ui.formCategoryId, note: noteVal };
+        state.transactions[idx] = { ...state.transactions[idx], type: ui.formType, date: dateVal, currency: ui.formCurrency, amountCents, categoryId: ui.formCategoryId, personId: ui.formPersonId || '', note: noteVal };
       }
       showToast('已更新帳目紀錄');
     } else {
       state.transactions.push({
         id: `tx_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        type: ui.formType, date: dateVal, currency: ui.formCurrency, amountCents, categoryId: ui.formCategoryId, note: noteVal, createdAt: Date.now(),
+        type: ui.formType, date: dateVal, currency: ui.formCurrency, amountCents, categoryId: ui.formCategoryId, personId: ui.formPersonId || '', note: noteVal, createdAt: Date.now(),
       });
       showToast(`已新增 ${ui.formType === 'income' ? '收入' : '支出'}：${formatMoney(amountCents, ui.formCurrency)}`);
     }
@@ -2157,6 +2333,7 @@
     ui.formType = tx.type;
     ui.formCurrency = tx.currency;
     ui.formCategoryId = tx.categoryId;
+    ui.formPersonId = tx.personId || '';
     document.getElementById('tx-date').value = tx.date;
     document.getElementById('tx-amount').value = (tx.amountCents / 100).toFixed(2);
     document.getElementById('tx-note').value = tx.note || '';
@@ -2175,6 +2352,7 @@
     ui.formType = rule.type;
     ui.formCurrency = rule.currency;
     ui.formCategoryId = rule.categoryId;
+    ui.formPersonId = rule.personId || '';
     ui.recFreq = rule.recurrence.frequency;
     ui.recMonthDays = rule.recurrence.monthDays.length > 0 ? [...rule.recurrence.monthDays] : [1, 15];
     ui.recInterval = rule.recurrence.interval || 2;
@@ -2291,6 +2469,27 @@
     saveState();
     renderCurrentView();
     showToast('已刪除整項固定收支設定');
+  }
+
+  function handleSaveCustomPerson() {
+    const input = document.getElementById('input-custom-person');
+    const name = input.value.trim();
+    if (!name) return;
+    const existing = getPeopleList().find((p) => p.name === name);
+    if (existing) {
+      ui.formPersonId = existing.id;
+    } else {
+      const id = `person_${Date.now()}`;
+      if (!Array.isArray(state.customPeople)) state.customPeople = [];
+      state.customPeople.push({ id, name: name.slice(0, 12) });
+      ui.formPersonId = id;
+      saveState();
+      showToast(`已新增對象「${name.slice(0, 12)}」`);
+    }
+    input.value = '';
+    document.getElementById('custom-person-creator').hidden = true;
+    renderPersonChips();
+    renderCurrentView();
   }
 
   function handleSaveCustomCategory() {
@@ -2419,7 +2618,7 @@
   function handleExportCsv() {
     const allItems = getAllScopeBounds(state, ui.selectedDate > todayStr ? ui.selectedDate : todayStr, '', '').items;
     if (allItems.length === 0) { setExportFeedback('目前沒有帳目可供匯出。', true); return; }
-    triggerDownload(generateCsv(allItems, getCategoryName, state.ratesToHKD), `ledger_${todayStr}.csv`, 'text/csv;charset=utf-8');
+    triggerDownload(generateCsv(allItems, getCategoryName, state.ratesToHKD, getPersonName), `ledger_${todayStr}.csv`, 'text/csv;charset=utf-8');
     setExportFeedback(`已匯出 ${allItems.length} 筆紀錄（含展開的固定項目與繳費狀態）為 CSV。`);
   }
 
@@ -2606,12 +2805,30 @@
       if (e.key === 'Enter') { e.preventDefault(); handleSaveCustomCategory(); }
     });
 
+    // Custom person
+    document.getElementById('btn-toggle-custom-person').addEventListener('click', () => {
+      const box = document.getElementById('custom-person-creator');
+      box.hidden = !box.hidden;
+      if (!box.hidden) document.getElementById('input-custom-person').focus();
+    });
+    document.getElementById('btn-save-custom-person').addEventListener('click', handleSaveCustomPerson);
+    document.getElementById('btn-cancel-custom-person').addEventListener('click', () => {
+      document.getElementById('custom-person-creator').hidden = true;
+      document.getElementById('input-custom-person').value = '';
+    });
+    document.getElementById('input-custom-person').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); handleSaveCustomPerson(); }
+    });
+
     // Daily filters
     document.querySelectorAll('[data-daily-type]').forEach((btn) => {
       btn.addEventListener('click', () => { ui.dailyFilterType = btn.dataset.dailyType; renderDailyView(); });
     });
     document.getElementById('daily-filter-currency').addEventListener('change', (e) => {
       ui.dailyFilterCurrency = e.target.value; renderDailyView();
+    });
+    document.getElementById('daily-filter-person').addEventListener('change', (e) => {
+      ui.dailyFilterPerson = e.target.value; renderDailyView();
     });
 
     // Summary controls
@@ -2631,14 +2848,16 @@
     document.getElementById('search-query').addEventListener('input', (e) => { ui.searchQuery = e.target.value; renderSummaryView(); });
     document.getElementById('search-type').addEventListener('change', (e) => { ui.searchType = e.target.value; renderSummaryView(); });
     document.getElementById('search-category').addEventListener('change', (e) => { ui.searchCategory = e.target.value; renderSummaryView(); });
+    document.getElementById('search-person').addEventListener('change', (e) => { ui.searchPerson = e.target.value; renderSummaryView(); });
     document.getElementById('search-currency').addEventListener('change', (e) => { ui.searchCurrency = e.target.value; renderSummaryView(); });
     document.getElementById('search-date-start').addEventListener('change', (e) => { ui.searchStart = e.target.value; renderSummaryView(); });
     document.getElementById('search-date-end').addEventListener('change', (e) => { ui.searchEnd = e.target.value; renderSummaryView(); });
     document.getElementById('btn-reset-search').addEventListener('click', () => {
-      ui.searchQuery = ''; ui.searchType = 'all'; ui.searchCategory = 'ALL'; ui.searchCurrency = 'ALL'; ui.searchStart = ''; ui.searchEnd = '';
+      ui.searchQuery = ''; ui.searchType = 'all'; ui.searchCategory = 'ALL'; ui.searchPerson = 'ALL'; ui.searchCurrency = 'ALL'; ui.searchStart = ''; ui.searchEnd = '';
       document.getElementById('search-query').value = '';
       document.getElementById('search-type').value = 'all';
       document.getElementById('search-category').value = 'ALL';
+      document.getElementById('search-person').value = 'ALL';
       document.getElementById('search-currency').value = 'ALL';
       document.getElementById('search-date-start').value = '';
       document.getElementById('search-date-end').value = '';
@@ -2685,6 +2904,7 @@
         currency: (occ && occ.currency) || rule.currency,
         amountCents: cents,
         categoryId: rule.categoryId,
+        personId: rule.personId || '',
         note: (occ && occ.note) || rule.note,
         createdAt: Date.now(),
       };

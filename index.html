@@ -310,10 +310,24 @@
                   <div id="category-groups" class="category-groups"></div>
                 </div>
 
+                <!-- Person / Recipient Chips -->
+                <div class="form-field">
+                  <div class="field-label-row">
+                    <span class="field-label"><span id="tx-person-label">對象（花在誰身上）</span> <span class="optional-tag">選填</span></span>
+                    <button type="button" id="btn-toggle-custom-person" class="text-btn small">+ 自訂對象</button>
+                  </div>
+                  <div id="custom-person-creator" class="custom-cat-creator" hidden>
+                    <input type="text" id="input-custom-person" class="text-input compact" maxlength="12" placeholder="輸入新對象名稱，例如：父親" />
+                    <button type="button" id="btn-save-custom-person" class="btn-secondary compact">新增</button>
+                    <button type="button" id="btn-cancel-custom-person" class="text-btn small">取消</button>
+                  </div>
+                  <div id="person-chips" class="person-chips-wrap" role="group" aria-label="支出或收入對象"></div>
+                </div>
+
                 <!-- Note -->
                 <div class="form-field">
                   <label for="tx-note" class="field-label">備註 <span class="optional-tag">選填</span></label>
-                  <input type="text" id="tx-note" class="text-input" maxlength="80" placeholder="例如：中電電費、公司月薪、租客陳先生..." />
+                  <input type="text" id="tx-note" class="text-input" maxlength="80" placeholder="例如：女兒鋼琴班、中電電費、正職月薪..." />
                 </div>
 
                 <!-- Validation Error -->
@@ -397,6 +411,9 @@
                     <option value="CNY">CNY 人民幣</option>
                     <option value="USD">USD 美元</option>
                   </select>
+                  <select id="daily-filter-person" class="select-input compact" aria-label="篩選對象">
+                    <option value="ALL">全部對象</option>
+                  </select>
                 </div>
               </div>
 
@@ -474,6 +491,15 @@
             </section>
           </div>
 
+          <!-- Person Spending Breakdown -->
+          <section class="panel breakdown-panel" aria-label="各對象支出統計">
+            <div class="panel-header-row">
+              <h2 class="panel-title">各對象支出統計</h2>
+              <span id="person-breakdown-note" class="subtle-note">折算港幣參考</span>
+            </div>
+            <div id="person-breakdown-list" class="breakdown-list"></div>
+          </section>
+
           <!-- Cross-Date Search & Full Ledger -->
           <section class="panel ledger-panel">
             <div class="ledger-header vertical-mobile">
@@ -485,7 +511,7 @@
             </div>
 
             <div class="search-controls">
-              <input type="search" id="search-query" class="text-input search-input" placeholder="搜尋備註或分類（如：電費、薪金、租金）" />
+              <input type="search" id="search-query" class="text-input search-input" placeholder="搜尋備註、分類或對象（如：興趣班、女兒、電費）" />
               <select id="search-type" class="select-input compact" aria-label="篩選類型">
                 <option value="all">全部類型</option>
                 <option value="income">僅收入</option>
@@ -493,6 +519,9 @@
               </select>
               <select id="search-category" class="select-input compact" aria-label="篩選分類">
                 <option value="ALL">全部分類</option>
+              </select>
+              <select id="search-person" class="select-input compact" aria-label="篩選對象">
+                <option value="ALL">全部對象</option>
               </select>
               <select id="search-currency" class="select-input compact" aria-label="篩選貨幣">
                 <option value="ALL">全部貨幣</option>
