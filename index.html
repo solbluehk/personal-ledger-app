@@ -1038,6 +1038,7 @@
                     <option value="vehicle">車輛</option>
                     <option value="luxury">手錶／珠寶／貴重品</option>
                     <option value="gold">黃金／貴金屬</option>
+                    <option value="crypto">加密貨幣</option>
                     <option value="mpf">強積金／退休金</option>
                     <option value="insurance">保單現金價值</option>
                     <option value="other">其他</option>
@@ -1054,6 +1055,52 @@
                 <div class="form-field">
                   <label for="asset-other-value" class="field-label">目前估算價值</label>
                   <input type="text" id="asset-other-value" class="text-input tabular" inputmode="decimal" autocomplete="off" placeholder="0.00" />
+                  <p id="asset-other-value-hint" class="field-hint" style="margin-top:4px;" hidden>留空則沿用購入成本</p>
+                </div>
+              </div>
+
+              <!-- Sub-fields: Crypto (under Other) -->
+              <div id="asset-fields-crypto" class="crypto-fields-box" hidden>
+                <div class="crypto-fields-head">
+                  <span>加密貨幣與質押設定</span>
+                  <span class="subtle-note" style="font-weight:400;">支援單幣數量（最多 8 位小數）與 APY 利息預估</span>
+                </div>
+                <div class="passive-form-grid">
+                  <div class="form-field" style="margin-bottom:0;">
+                    <label for="asset-crypto-symbol" class="field-label">Crypto 種類</label>
+                    <input type="text" id="asset-crypto-symbol" class="text-input tabular" maxlength="20" placeholder="例如：BTC、ETH、SOL、USDT" />
+                    <div class="preset-row">
+                      <button type="button" class="preset-chip" data-crypto-symbol-preset="BTC">BTC</button>
+                      <button type="button" class="preset-chip" data-crypto-symbol-preset="ETH">ETH</button>
+                      <button type="button" class="preset-chip" data-crypto-symbol-preset="SOL">SOL</button>
+                      <button type="button" class="preset-chip" data-crypto-symbol-preset="USDT">USDT</button>
+                      <button type="button" class="preset-chip" data-crypto-symbol-preset="USDC">USDC</button>
+                      <button type="button" class="preset-chip" data-crypto-symbol-preset="BNB">BNB</button>
+                      <button type="button" class="preset-chip" data-crypto-symbol-preset="XRP">XRP</button>
+                    </div>
+                  </div>
+                  <div class="form-field" style="margin-bottom:0;">
+                    <label for="asset-crypto-quantity" class="field-label">持有數量</label>
+                    <input type="text" id="asset-crypto-quantity" class="text-input tabular" inputmode="decimal" autocomplete="off" placeholder="例如：1.5 或 0.05" />
+                  </div>
+                  <div class="form-field" style="margin-bottom:0;">
+                    <span class="field-label">是否正進行質押</span>
+                    <div class="prop-usage-toggle" role="radiogroup" aria-label="是否正進行質押">
+                      <button type="button" id="crypto-staking-no" class="prop-usage-btn is-active" data-crypto-staking="no" aria-pressed="true">未質押</button>
+                      <button type="button" id="crypto-staking-yes" class="prop-usage-btn" data-crypto-staking="yes" aria-pressed="false">質押中</button>
+                    </div>
+                  </div>
+                </div>
+                <div id="asset-crypto-staking-fields" class="passive-form-grid" hidden>
+                  <div class="form-field" style="margin-bottom:0;">
+                    <label for="asset-crypto-apy" class="field-label">目前 APY (%)</label>
+                    <input type="text" id="asset-crypto-apy" class="text-input tabular" inputmode="decimal" autocomplete="off" placeholder="例如：4.5" />
+                  </div>
+                  <div class="form-field" style="margin-bottom:0;">
+                    <label for="asset-crypto-staking-start" class="field-label">質押開始日期 <span class="optional-tag">選填</span></label>
+                    <input type="date" id="asset-crypto-staking-start" class="text-input tabular" />
+                    <p class="field-hint" style="margin-top:4px;">填寫後會同時估算至今累計利息。</p>
+                  </div>
                 </div>
               </div>
 
@@ -1547,6 +1594,64 @@
       </div>
       <div class="modal-footer">
         <button type="button" class="btn-primary" data-close-modal="modal-property-cashflows">完成關閉</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Crypto Staking Calculator / Update Modal -->
+  <div id="modal-crypto-staking" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-crypto-staking-title" hidden>
+    <div class="modal-card crypto-modal-card">
+      <div class="modal-header">
+        <h2 id="modal-crypto-staking-title" class="panel-title">加密貨幣質押利息試算／更新</h2>
+        <button type="button" class="icon-btn subtle" data-close-modal="modal-crypto-staking" aria-label="關閉">✕</button>
+      </div>
+      <div class="modal-body stack-md">
+        <p id="crypto-modal-subtitle" class="modal-desc tabular" style="margin:0;"></p>
+        <div class="passive-form-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));">
+          <div class="form-field" style="margin-bottom:0;">
+            <label for="crypto-modal-qty" class="field-label">持有數量</label>
+            <input type="text" id="crypto-modal-qty" class="text-input tabular" inputmode="decimal" autocomplete="off" placeholder="0.00" />
+          </div>
+          <div class="form-field" style="margin-bottom:0;">
+            <label for="crypto-modal-value" class="field-label">目前估算價值</label>
+            <input type="text" id="crypto-modal-value" class="text-input tabular" inputmode="decimal" autocomplete="off" placeholder="0.00" />
+          </div>
+        </div>
+        <div class="form-field" style="margin-bottom:0;">
+          <span class="field-label">是否正進行質押</span>
+          <div class="prop-usage-toggle" role="radiogroup" aria-label="切換質押狀態">
+            <button type="button" id="crypto-modal-staking-no" class="prop-usage-btn is-active" data-modal-crypto-staking="no" aria-pressed="true">未質押</button>
+            <button type="button" id="crypto-modal-staking-yes" class="prop-usage-btn" data-modal-crypto-staking="yes" aria-pressed="false">質押中</button>
+          </div>
+        </div>
+        <div id="crypto-modal-staking-inputs" class="passive-form-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));" hidden>
+          <div class="form-field" style="margin-bottom:0;">
+            <label for="crypto-modal-apy" class="field-label">目前 APY (%)</label>
+            <input type="text" id="crypto-modal-apy" class="text-input tabular" inputmode="decimal" autocomplete="off" placeholder="例如：3.8" />
+          </div>
+          <div class="form-field" style="margin-bottom:0;">
+            <label for="crypto-modal-staking-start" class="field-label">質押開始日期 <span class="optional-tag">選填</span></label>
+            <input type="date" id="crypto-modal-staking-start" class="text-input tabular" />
+          </div>
+        </div>
+        <div class="form-field" style="margin-bottom:0;">
+          <label for="crypto-modal-sim-days" class="field-label">試算天數</label>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <input type="number" id="crypto-modal-sim-days" class="text-input tabular" min="1" max="3650" value="365" style="width:110px;" />
+            <div class="preset-row" style="margin-top:0;">
+              <button type="button" class="preset-chip" data-crypto-sim-days="30">30 天</button>
+              <button type="button" class="preset-chip" data-crypto-sim-days="90">90 天</button>
+              <button type="button" class="preset-chip" data-crypto-sim-days="180">180 天</button>
+              <button type="button" class="preset-chip" data-crypto-sim-days="365">365 天</button>
+            </div>
+          </div>
+        </div>
+        <div id="crypto-modal-preview" class="settle-summary-box tabular"></div>
+        <p id="crypto-modal-error" class="form-error" role="alert" hidden></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn-secondary" data-close-modal="modal-crypto-staking">取消</button>
+        <button type="button" id="btn-save-crypto-staking" class="btn-primary">儲存變更</button>
       </div>
     </div>
   </div>

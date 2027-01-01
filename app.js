@@ -106,6 +106,7 @@
     { id: 'vehicle', name: '車輛' },
     { id: 'luxury', name: '手錶／珠寶／貴重品' },
     { id: 'gold', name: '黃金／貴金屬' },
+    { id: 'crypto', name: '加密貨幣' },
     { id: 'mpf', name: '強積金／退休金' },
     { id: 'insurance', name: '保單現金價值' },
     { id: 'other', name: '其他' },
@@ -1159,7 +1160,122 @@
     };
   }
 
-  function calculateAssetMetrics(asset) {
+  function parseCryptoApyPercent(raw) {
+    if (raw === null || raw === undefined) return null;
+    const cleaned = String(raw).trim().replace(/%$/, '').replace(/,/g, '').trim();
+    if (!/^\d+(\.\d{1,4})?$/.test(cleaned)) return null;
+    const val = Number(cleaned);
+    if (!Number.isFinite(val) || val < 0 || val > 1000) return null;
+    return val;
+  }
+
+  function formatCryptoQty(qty) {
+    const n = Number(qty);
+    if (!Number.isFinite(n) || n <= 0) return '0';
+    const abs = Math.abs(n);
+    const dec = abs < 0.001 ? 8 : abs < 100 ? 6 : 4;
+    return new Intl.NumberFormat('zh-HK', {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: dec,
+    }).format(n);
+  }
+
+  function calculateCryptoPeriodInterest(quantity, currentValueCents, apyPct, days) {
+    const qty = Number(quantity);
+    const valCents = Number(currentValueCents);
+    const apy = Number(apyPct);
+    const d = Number(days);
+    if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(apy) || apy <= 0 || !Number.isFinite(d) || d <= 0) {
+      const safeVal = Number.isFinite(valCents) && valCents > 0 ? Math.round(valCents) : 0;
+      const safeQty = Number.isFinite(qty) && qty > 0 ? qty : 0;
+      return { days: Number.isFinite(d) && d > 0 ? d : 0, rewardQty: 0, interestCents: 0, totalQtyAfter: safeQty, totalValueAfterCents: safeVal };
+    }
+    const safeVal = Number.isFinite(valCents) && valCents > 0 ? valCents : 0;
+    const rate = apy / 100;
+    const factor = rate * (d / 365);
+    const rewardQty = Math.round(qty * factor * 1e8) / 1e8;
+    const interestCents = Math.round(safeVal * factor);
+    return {
+      days: d,
+      rewardQty,
+      interestCents,
+      totalQtyAfter: Math.round(qty * (1 + factor) * 1e8) / 1e8,
+      totalValueAfterCents: Math.round(safeVal) + interestCents,
+    };
+  }
+
+  function calculateCryptoStakingMetrics(asset, refDateStr = '') {
+    if (!asset || asset.assetType !== 'other' || asset.otherCategory !== 'crypto') return null;
+    const symbol = String(asset.cryptoSymbol || '').trim().toUpperCase();
+    const quantity = Number(asset.cryptoQuantity) > 0 ? Number(asset.cryptoQuantity) : 0;
+    const isStaking = Boolean(asset.isStaking);
+    const apyPct = isStaking && Number.isFinite(Number(asset.stakingApyPct)) && Number(asset.stakingApyPct) > 0 ? Number(asset.stakingApyPct) : 0;
+    const currentValueCents = Number.isSafeInteger(asset.currentValueCents) && asset.currentValueCents >= 0 ? asset.currentValueCents : 0;
+    const costCents = Number.isSafeInteger(asset.costCents) && asset.costCents > 0 ? asset.costCents : null;
+    const avgBuyPrice = costCents && quantity > 0 ? (costCents / 100) / quantity : null;
+    const currentUnitPrice = currentValueCents > 0 && quantity > 0 ? (currentValueCents / 100) / quantity : null;
+
+    if (isStaking && apyPct > 0 && quantity > 0) {
+      const rate = apyPct / 100;
+      const annualRewardQty = Math.round(quantity * rate * 1e8) / 1e8;
+      const monthlyRewardQty = Math.round((quantity * rate / 12) * 1e8) / 1e8;
+      const dailyRewardQty = Math.round((quantity * rate / 365) * 1e8) / 1e8;
+      const annualInterestCents = Math.round(currentValueCents * rate);
+      const monthlyInterestCents = Math.round((currentValueCents * rate) / 12);
+      const dailyInterestCents = Math.round((currentValueCents * rate) / 365);
+      const qtyAfter1Year = Math.round((quantity + annualRewardQty) * 1e8) / 1e8;
+      const valueAfter1YearCents = currentValueCents + annualInterestCents;
+      let stakingDays = null;
+      let accruedRewardQty = null;
+      let accruedInterestCents = null;
+      if (asset.stakingStartDate && parseLocalDate(asset.stakingStartDate) && refDateStr && parseLocalDate(refDateStr)) {
+        stakingDays = Math.max(0, diffCalendarDays(refDateStr, asset.stakingStartDate));
+        accruedRewardQty = Math.round(quantity * rate * (stakingDays / 365) * 1e8) / 1e8;
+        accruedInterestCents = Math.round(currentValueCents * rate * (stakingDays / 365));
+      }
+      return {
+        symbol,
+        quantity,
+        isStaking,
+        apyPct,
+        avgBuyPrice,
+        currentUnitPrice,
+        annualRewardQty,
+        monthlyRewardQty,
+        dailyRewardQty,
+        annualInterestCents,
+        monthlyInterestCents,
+        dailyInterestCents,
+        qtyAfter1Year,
+        valueAfter1YearCents,
+        stakingDays,
+        accruedRewardQty,
+        accruedInterestCents,
+      };
+    }
+
+    return {
+      symbol,
+      quantity,
+      isStaking,
+      apyPct: 0,
+      avgBuyPrice,
+      currentUnitPrice,
+      annualRewardQty: 0,
+      monthlyRewardQty: 0,
+      dailyRewardQty: 0,
+      annualInterestCents: 0,
+      monthlyInterestCents: 0,
+      dailyInterestCents: 0,
+      qtyAfter1Year: quantity,
+      valueAfter1YearCents: currentValueCents,
+      stakingDays: null,
+      accruedRewardQty: null,
+      accruedInterestCents: null,
+    };
+  }
+
+  function calculateAssetMetrics(asset, refDateStr = '') {
     if (!asset || typeof asset !== 'object') {
       return { grossValueCents: 0, liabilityCents: 0, netValueCents: 0, costCents: 0, pnlCents: null, pnlPct: null, hasCostBasis: false };
     }
@@ -1245,7 +1361,8 @@
     const costCents = hasCostBasis ? asset.costCents : null;
     const pnlCents = hasCostBasis ? grossValueCents - costCents : null;
     const pnlPct = hasCostBasis ? (pnlCents / costCents) * 100 : null;
-    return { grossValueCents, liabilityCents: 0, netValueCents: grossValueCents, costCents, pnlCents, pnlPct, hasCostBasis };
+    const crypto = asset.otherCategory === 'crypto' ? calculateCryptoStakingMetrics(asset, refDateStr) : null;
+    return { grossValueCents, liabilityCents: 0, netValueCents: grossValueCents, costCents, pnlCents, pnlPct, hasCostBasis, crypto };
   }
 
   function applyStockClosePriceUpdate(asset, newPrice, priceDateStr) {
@@ -1347,6 +1464,10 @@
     let propertyPnlHkdCents = 0;
     let otherTotalHkdCents = 0;
     let otherPnlHkdCents = 0;
+    let cryptoTotalHkdCents = 0;
+    let cryptoStakingCount = 0;
+    let cryptoAnnualStakingHkdCents = 0;
+    let cryptoMonthlyStakingHkdCents = 0;
     let totalPnlHkdCents = 0;
     let latestStockCloseDate = '';
     const grossByCurrencyMap = {};
@@ -1388,6 +1509,14 @@
           const oPnl = toHkdCents(m.pnlCents, asset.currency, ratesToHKD);
           otherPnlHkdCents += oPnl;
           totalPnlHkdCents += oPnl;
+        }
+        if (asset.otherCategory === 'crypto') {
+          cryptoTotalHkdCents += grossHkd;
+          if (m.crypto && m.crypto.isStaking && m.crypto.apyPct > 0) {
+            cryptoStakingCount += 1;
+            cryptoAnnualStakingHkdCents += toHkdCents(m.crypto.annualInterestCents, asset.currency, ratesToHKD);
+            cryptoMonthlyStakingHkdCents += toHkdCents(m.crypto.monthlyInterestCents, asset.currency, ratesToHKD);
+          }
         }
       }
     }
@@ -1451,6 +1580,10 @@
       propertyPnlHkdCents,
       otherTotalHkdCents,
       otherPnlHkdCents,
+      cryptoTotalHkdCents,
+      cryptoStakingCount,
+      cryptoAnnualStakingHkdCents,
+      cryptoMonthlyStakingHkdCents,
       latestStockCloseDate,
       grossByCurrency,
       allocation,
@@ -1561,11 +1694,41 @@
     const rawCost = item.costCents !== null && item.costCents !== undefined ? Number(item.costCents) : null;
     const costCents = rawCost !== null && Number.isSafeInteger(rawCost) && rawCost > 0 ? rawCost : null;
     const validOther = OTHER_ASSET_CATEGORIES.map((c) => c.id);
+    const otherCategory = validOther.includes(item.otherCategory) ? item.otherCategory : 'other';
+    if (otherCategory === 'crypto') {
+      const cryptoSymbol = typeof item.cryptoSymbol === 'string' ? item.cryptoSymbol.trim().toUpperCase().slice(0, 20) : '';
+      if (!cryptoSymbol) return { valid: false, error: `第 ${index + 1} 項加密貨幣缺少幣種代號。` };
+      const q = Number(item.cryptoQuantity);
+      if (!Number.isFinite(q) || q <= 0) return { valid: false, error: `第 ${index + 1} 項加密貨幣數量必須大於 0。` };
+      const isStaking = Boolean(item.isStaking);
+      let stakingApyPct = 0;
+      if (isStaking) {
+        const apy = Number(item.stakingApyPct);
+        if (!Number.isFinite(apy) || apy <= 0 || apy > 1000) return { valid: false, error: `第 ${index + 1} 項加密貨幣質押 APY 必須介乎 0.0001% 至 1000%。` };
+        stakingApyPct = Math.round(apy * 10000) / 10000;
+      }
+      const stakingStartDate = typeof item.stakingStartDate === 'string' && parseLocalDate(item.stakingStartDate) ? item.stakingStartDate : '';
+      return {
+        valid: true,
+        item: {
+          ...base,
+          otherCategory: 'crypto',
+          buyDate: typeof item.buyDate === 'string' && parseLocalDate(item.buyDate) ? item.buyDate : '',
+          costCents,
+          currentValueCents: cv,
+          cryptoSymbol,
+          cryptoQuantity: Math.round(q * 1e8) / 1e8,
+          isStaking,
+          stakingApyPct,
+          stakingStartDate,
+        },
+      };
+    }
     return {
       valid: true,
       item: {
         ...base,
-        otherCategory: validOther.includes(item.otherCategory) ? item.otherCategory : 'other',
+        otherCategory,
         buyDate: typeof item.buyDate === 'string' && parseLocalDate(item.buyDate) ? item.buyDate : '',
         costCents,
         currentValueCents: cv,
@@ -1574,7 +1737,7 @@
   }
 
   function generateAssetsCsv(assets, passiveIncomes = [], ratesToHKD = DEFAULT_RATES_TO_HKD, personLookupFn = null, opts = DEFAULT_ASSET_SETTINGS) {
-    const header = ['資產類別', '名稱', '銀行／代號／細項', '是否銀行', '買入日期', '股數', '買入價／成本', '收市價／現值', '收市／估值日期', '尚欠按揭', '淨值', '未實現盈虧', '盈虧率(%)', '貨幣', '折算港幣(參考)', '對象', '備註'];
+    const header = ['資產類別', '名稱', '銀行／代號／細項', '是否銀行', '買入日期', '股數／數量', '買入價／成本', '收市價／現值', '收市／估值日期', '尚欠按揭', '淨值', '未實現盈虧', '盈虧率(%)', '貨幣', '折算港幣(參考)', '對象', '備註'];
     const rows = [header.map(escapeCsvField).join(',')];
 
     for (const a of assets || []) {
@@ -1615,7 +1778,17 @@
         closeDate = a.valuationDate || '';
         mortStr = a.mortgageCents > 0 ? (a.mortgageCents / 100).toFixed(2) : '0.00';
       } else {
-        detail = getOtherAssetCategoryName(a.otherCategory);
+        if (a.otherCategory === 'crypto' && m.crypto) {
+          const c = m.crypto;
+          const stakeStr = c.isStaking
+            ? `質押中 APY ${c.apyPct}% · 年息 +${formatCryptoQty(c.annualRewardQty)} ${c.symbol} (+${(c.annualInterestCents / 100).toFixed(2)})`
+            : '未質押';
+          detail = `加密貨幣 · ${c.symbol} · ${stakeStr}`;
+          sharesStr = String(a.cryptoQuantity);
+          closeDate = c.isStaking && a.stakingStartDate ? a.stakingStartDate : '';
+        } else {
+          detail = getOtherAssetCategoryName(a.otherCategory);
+        }
         buyDate = a.buyDate || '';
         costStr = m.hasCostBasis ? (a.costCents / 100).toFixed(2) : '';
         valueStr = (a.currentValueCents / 100).toFixed(2);
@@ -2092,6 +2265,22 @@
         currentValueCents: 11200000,
         note: '保值貴重品',
       },
+      {
+        assetType: 'other',
+        name: '以太幣質押帳戶',
+        currency: 'USD',
+        personId: 'self',
+        otherCategory: 'crypto',
+        cryptoSymbol: 'ETH',
+        cryptoQuantity: 2.5,
+        buyDate: addDays(anchorDateStr, -120),
+        costCents: 750000,
+        currentValueCents: 850000,
+        isStaking: true,
+        stakingApyPct: 3.8,
+        stakingStartDate: addDays(anchorDateStr, -60),
+        note: '交易所活期質押（按目前 APY 估算利息）',
+      },
     ];
 
     const assets = assetsRaw.map((item, idx) => ({
@@ -2208,6 +2397,10 @@
       PROPERTY_USAGES,
       PROPERTY_CF_FREQUENCIES,
       calculatePropertyCashflows,
+      parseCryptoApyPercent,
+      formatCryptoQty,
+      calculateCryptoStakingMetrics,
+      calculateCryptoPeriodInterest,
       parseBulkStockQuotesText,
       aggregateAssets,
       generateAssetsCsv,
@@ -2306,6 +2499,9 @@
     formPropUsage: 'self_use',
     pendingPropCfAssetId: null,
     editingPropCfItemId: null,
+    formCryptoStaking: false,
+    pendingCryptoAssetId: null,
+    modalCryptoStaking: false,
   };
 
   let toastTimer = null;
@@ -4179,6 +4375,32 @@
       const el = document.getElementById(`asset-fields-${t}`);
       if (el) el.hidden = ui.assetFormType !== t;
     });
+    renderOtherCategoryFields();
+  }
+
+  function renderCryptoStakingPills() {
+    const noBtn = document.getElementById('crypto-staking-no');
+    const yesBtn = document.getElementById('crypto-staking-yes');
+    if (noBtn) {
+      noBtn.classList.toggle('is-active', !ui.formCryptoStaking);
+      noBtn.setAttribute('aria-pressed', String(!ui.formCryptoStaking));
+    }
+    if (yesBtn) {
+      yesBtn.classList.toggle('is-active', ui.formCryptoStaking);
+      yesBtn.setAttribute('aria-pressed', String(ui.formCryptoStaking));
+    }
+    const fields = document.getElementById('asset-crypto-staking-fields');
+    if (fields) fields.hidden = !ui.formCryptoStaking;
+  }
+
+  function renderOtherCategoryFields() {
+    const catEl = document.getElementById('asset-other-category');
+    const isCrypto = ui.assetFormType === 'other' && catEl && catEl.value === 'crypto';
+    const box = document.getElementById('asset-fields-crypto');
+    const hint = document.getElementById('asset-other-value-hint');
+    if (box) box.hidden = !isCrypto;
+    if (hint) hint.hidden = !isCrypto;
+    renderCryptoStakingPills();
     renderAssetCalcPreview();
   }
 
@@ -4278,8 +4500,89 @@
     }
 
     // other
+    const otherCat = document.getElementById('asset-other-category').value || 'other';
     const costCents = parseAmountToCents(document.getElementById('asset-other-cost').value);
-    const valCents = parseAmountToCents(document.getElementById('asset-other-value').value);
+    const rawValCents = parseAmountToCents(document.getElementById('asset-other-value').value);
+    if (otherCat === 'crypto') {
+      const valCents = rawValCents || costCents || 0;
+      const sym = (document.getElementById('asset-crypto-symbol').value.trim().toUpperCase() || '幣');
+      const qty = parsePositiveDecimal(document.getElementById('asset-crypto-quantity').value, 8) || 0;
+      const isStaking = Boolean(ui.formCryptoStaking);
+      const apy = parseCryptoApyPercent(document.getElementById('asset-crypto-apy').value);
+      const startDate = document.getElementById('asset-crypto-staking-start').value;
+      const cm = calculateCryptoStakingMetrics({
+        assetType: 'other',
+        otherCategory: 'crypto',
+        cryptoSymbol: sym,
+        cryptoQuantity: qty,
+        costCents,
+        currentValueCents: valCents,
+        isStaking,
+        stakingApyPct: apy || 0,
+        stakingStartDate: parseLocalDate(startDate) ? startDate : '',
+      }, todayStr);
+
+      l1.textContent = '目前估算價值';
+      v1.textContent = valCents ? formatMoney(valCents, currency) : '—';
+      const hintParts = [];
+      if (cm && cm.avgBuyPrice !== null) hintParts.push(`平均購入價 ≈ ${currency} ${cm.avgBuyPrice.toFixed(cm.avgBuyPrice < 1 ? 6 : 2)}`);
+      if (cm && cm.currentUnitPrice !== null) hintParts.push(`折合現價 ≈ ${currency} ${cm.currentUnitPrice.toFixed(cm.currentUnitPrice < 1 ? 6 : 2)}`);
+
+      if (isStaking) {
+        l2.textContent = '帳面盈虧';
+        if (valCents && costCents) {
+          const pnl = valCents - costCents;
+          const pct = (pnl / costCents) * 100;
+          v2.textContent = formatSignedPnl(pnl, currency, pct);
+          v2.className = `calc-metric-value ${getPnlClass(pnl)}`;
+        } else {
+          v2.textContent = '—';
+          v2.className = 'calc-metric-value';
+        }
+        l3.textContent = `預計年利息${apy && apy > 0 ? ` (APY ${apy}%)` : ''}`;
+        l4.textContent = '預計月均利息';
+        if (cm && apy && apy > 0 && qty > 0) {
+          v3.textContent = `+${formatCryptoQty(cm.annualRewardQty)} ${sym}${valCents ? ` / ${formatMoney(cm.annualInterestCents, currency)}` : ''}`;
+          v3.className = 'calc-metric-value pnl-up';
+          v4.textContent = `+${formatCryptoQty(cm.monthlyRewardQty)} ${sym}${valCents ? ` / ${formatMoney(cm.monthlyInterestCents, currency)}` : ''}`;
+          v4.className = 'calc-metric-value pnl-up';
+          hintParts.push(`日均 +${formatCryptoQty(cm.dailyRewardQty)} ${sym}${valCents ? ` (${formatMoney(cm.dailyInterestCents, currency)})` : ''}`);
+          hintParts.push(`1 年後總量 ≈ ${formatCryptoQty(cm.qtyAfter1Year)} ${sym}`);
+          if (cm.stakingDays !== null) {
+            hintParts.push(`已質押 ${cm.stakingDays} 天累計 +${formatCryptoQty(cm.accruedRewardQty)} ${sym}${valCents ? ` (${formatMoney(cm.accruedInterestCents, currency)})` : ''}`);
+          }
+        } else {
+          v3.textContent = '請填數量及 APY';
+          v4.textContent = '—';
+        }
+      } else {
+        v2.className = 'calc-metric-value';
+        l2.textContent = '購入成本';
+        v2.textContent = costCents ? formatMoney(costCents, currency) : '未填寫';
+        l3.textContent = '帳面盈虧';
+        l4.textContent = '質押狀態';
+        if (valCents && costCents) {
+          const pnl = valCents - costCents;
+          const pct = (pnl / costCents) * 100;
+          v3.textContent = formatSignedPnl(pnl, currency, pct);
+          v3.className = `calc-metric-value ${getPnlClass(pnl)}`;
+        } else {
+          v3.textContent = '—';
+        }
+        v4.textContent = '未質押';
+      }
+      if (valCents && currency !== 'HKD' && state.showHKDEquivalent) {
+        hintParts.push(`折算港幣 ≈ ${formatMoney(toHkdCents(valCents, currency, state.ratesToHKD), 'HKD')}`);
+      }
+      if (hintParts.length > 0) {
+        hkdHint.textContent = hintParts.join('｜');
+        hkdHint.hidden = false;
+      }
+      return;
+    }
+
+    v2.className = 'calc-metric-value';
+    const valCents = rawValCents;
     l1.textContent = '目前估算價值';
     l2.textContent = '買入成本';
     l3.textContent = '帳面盈虧';
@@ -4343,6 +4646,11 @@
     document.getElementById('asset-other-buy-date').value = '';
     document.getElementById('asset-other-cost').value = '';
     document.getElementById('asset-other-value').value = '';
+    document.getElementById('asset-crypto-symbol').value = '';
+    document.getElementById('asset-crypto-quantity').value = '';
+    ui.formCryptoStaking = false;
+    document.getElementById('asset-crypto-apy').value = '';
+    document.getElementById('asset-crypto-staking-start').value = '';
 
     const panel = document.getElementById('asset-form-panel');
     panel.hidden = false;
@@ -4403,6 +4711,11 @@
       document.getElementById('asset-other-buy-date').value = asset.buyDate || '';
       document.getElementById('asset-other-cost').value = asset.costCents ? (asset.costCents / 100).toFixed(2) : '';
       document.getElementById('asset-other-value').value = (asset.currentValueCents / 100).toFixed(2);
+      document.getElementById('asset-crypto-symbol').value = asset.cryptoSymbol || '';
+      document.getElementById('asset-crypto-quantity').value = asset.cryptoQuantity ? String(asset.cryptoQuantity) : '';
+      ui.formCryptoStaking = Boolean(asset.isStaking);
+      document.getElementById('asset-crypto-apy').value = asset.stakingApyPct ? String(asset.stakingApyPct) : '';
+      document.getElementById('asset-crypto-staking-start').value = asset.stakingStartDate || '';
     }
 
     const panel = document.getElementById('asset-form-panel');
@@ -4497,24 +4810,56 @@
         ? applyPropertyValuationUpdate(baseProp, currentValueCents, valuationDate, valuationSource, mortgageCents)
         : baseProp;
     } else {
-      const currentValueCents = parseAmountToCents(document.getElementById('asset-other-value').value);
-      if (!currentValueCents) { showErr('請輸入大於 0 的目前估算價值。'); return; }
+      const otherCategory = document.getElementById('asset-other-category').value || 'other';
       const costRaw = document.getElementById('asset-other-cost').value.trim();
       const costCents = costRaw ? parseAmountToCents(costRaw) : null;
       if (costRaw && !costCents) { showErr('買入成本須大於 0（或留空）。'); return; }
+      const valRaw = document.getElementById('asset-other-value').value.trim();
+      const parsedVal = valRaw ? parseAmountToCents(valRaw) : null;
+      if (valRaw && !parsedVal) { showErr('請輸入大於 0 的目前估算價值。'); return; }
+      const currentValueCents = parsedVal || (otherCategory === 'crypto' ? costCents : null);
+      if (!currentValueCents) { showErr(otherCategory === 'crypto' ? '請輸入目前估算價值或購入成本。' : '請輸入大於 0 的目前估算價值。'); return; }
       const buyDate = document.getElementById('asset-other-buy-date').value;
-      payload = {
-        ...payload,
-        otherCategory: document.getElementById('asset-other-category').value || 'other',
-        buyDate: parseLocalDate(buyDate) ? buyDate : '',
-        costCents,
-        currentValueCents,
-      };
+      if (otherCategory === 'crypto') {
+        const cryptoSymbol = document.getElementById('asset-crypto-symbol').value.trim().toUpperCase().slice(0, 20);
+        if (!cryptoSymbol) { showErr('請輸入 Crypto 種類（如：BTC、ETH、SOL、USDT）。'); return; }
+        const cryptoQuantity = parsePositiveDecimal(document.getElementById('asset-crypto-quantity').value, 8);
+        if (!cryptoQuantity) { showErr('請輸入大於 0 的持有數量（最多 8 位小數）。'); return; }
+        const isStaking = Boolean(ui.formCryptoStaking);
+        let stakingApyPct = 0;
+        if (isStaking) {
+          const apy = parseCryptoApyPercent(document.getElementById('asset-crypto-apy').value);
+          if (apy === null || apy <= 0) { showErr('質押中請輸入有效的 APY（大於 0% 且不超過 1000%）。'); return; }
+          stakingApyPct = Math.round(apy * 10000) / 10000;
+        }
+        const startRaw = document.getElementById('asset-crypto-staking-start').value;
+        const stakingStartDate = parseLocalDate(startRaw) ? startRaw : '';
+        payload = {
+          ...payload,
+          otherCategory: 'crypto',
+          buyDate: parseLocalDate(buyDate) ? buyDate : '',
+          costCents,
+          currentValueCents,
+          cryptoSymbol,
+          cryptoQuantity: Math.round(cryptoQuantity * 1e8) / 1e8,
+          isStaking,
+          stakingApyPct,
+          stakingStartDate,
+        };
+      } else {
+        payload = {
+          ...payload,
+          otherCategory,
+          buyDate: parseLocalDate(buyDate) ? buyDate : '',
+          costCents,
+          currentValueCents,
+        };
+      }
     }
 
     if (!Array.isArray(state.assets)) state.assets = [];
     if (existing) {
-      state.assets[existingIdx] = { ...existing, ...payload, updatedAt: Date.now() };
+      state.assets[existingIdx] = { id: existing.id, createdAt: existing.createdAt, ...payload, updatedAt: Date.now() };
       showToast(`已更新資產「${payload.name}」`);
     } else {
       state.assets.push({
@@ -4904,6 +5249,138 @@
     showToast(`已同步「${cf.name}」至固定收支`);
   }
 
+  function renderModalCryptoStakingPills() {
+    const noBtn = document.getElementById('crypto-modal-staking-no');
+    const yesBtn = document.getElementById('crypto-modal-staking-yes');
+    if (noBtn) {
+      noBtn.classList.toggle('is-active', !ui.modalCryptoStaking);
+      noBtn.setAttribute('aria-pressed', String(!ui.modalCryptoStaking));
+    }
+    if (yesBtn) {
+      yesBtn.classList.toggle('is-active', ui.modalCryptoStaking);
+      yesBtn.setAttribute('aria-pressed', String(ui.modalCryptoStaking));
+    }
+    const inputs = document.getElementById('crypto-modal-staking-inputs');
+    if (inputs) inputs.hidden = !ui.modalCryptoStaking;
+  }
+
+  function openCryptoStakingModal(assetId) {
+    const asset = (state.assets || []).find((a) => a.id === assetId && a.assetType === 'other' && a.otherCategory === 'crypto');
+    if (!asset) return;
+    ui.pendingCryptoAssetId = asset.id;
+    ui.modalCryptoStaking = Boolean(asset.isStaking);
+    document.getElementById('modal-crypto-staking-title').textContent = `${asset.cryptoSymbol} 質押利息試算／更新`;
+    document.getElementById('crypto-modal-subtitle').textContent = `${asset.name}｜幣種 ${asset.cryptoSymbol}｜計價貨幣 ${asset.currency}${asset.costCents ? `｜購入成本 ${formatMoney(asset.costCents, asset.currency)}` : ''}`;
+    document.getElementById('crypto-modal-qty').value = String(asset.cryptoQuantity);
+    document.getElementById('crypto-modal-value').value = (asset.currentValueCents / 100).toFixed(2);
+    document.getElementById('crypto-modal-apy').value = asset.stakingApyPct ? String(asset.stakingApyPct) : '';
+    document.getElementById('crypto-modal-staking-start').value = asset.stakingStartDate || '';
+    document.getElementById('crypto-modal-sim-days').value = '365';
+    document.getElementById('crypto-modal-error').hidden = true;
+    renderModalCryptoStakingPills();
+    renderCryptoStakingModalPreview();
+    openModal('modal-crypto-staking');
+  }
+
+  function renderCryptoStakingModalPreview() {
+    const asset = (state.assets || []).find((a) => a.id === ui.pendingCryptoAssetId && a.assetType === 'other' && a.otherCategory === 'crypto');
+    const box = document.getElementById('crypto-modal-preview');
+    if (!asset || !box) return;
+    box.textContent = '';
+
+    const qty = parsePositiveDecimal(document.getElementById('crypto-modal-qty').value, 8) || 0;
+    const valCents = parseAmountToCents(document.getElementById('crypto-modal-value').value) || 0;
+    const isStaking = Boolean(ui.modalCryptoStaking);
+    const apy = parseCryptoApyPercent(document.getElementById('crypto-modal-apy').value) || 0;
+    const startRaw = document.getElementById('crypto-modal-staking-start').value;
+    const simDaysRaw = Number(document.getElementById('crypto-modal-sim-days').value);
+    const simDays = Number.isFinite(simDaysRaw) && simDaysRaw > 0 ? Math.min(3650, Math.round(simDaysRaw)) : 365;
+    const sym = asset.cryptoSymbol;
+    const cur = asset.currency;
+
+    if (!qty || !valCents) {
+      box.appendChild(createEl('div', 'subtle-note', '請輸入大於 0 的持有數量及目前估算價值以計算預估利息。'));
+      return;
+    }
+
+    if (!isStaking) {
+      box.appendChild(createEl('div', 'subtle-note', `目前為「未質押」狀態，不會產生質押利息。持有 ${formatCryptoQty(qty)} ${sym}，現值 ${formatMoney(valCents, cur)}。${cur !== 'HKD' && state.showHKDEquivalent ? `（折算港幣 ≈ ${formatMoney(toHkdCents(valCents, cur, state.ratesToHKD), 'HKD')}）` : ''}`));
+      return;
+    }
+
+    if (apy <= 0) {
+      box.appendChild(createEl('div', 'subtle-note', '請輸入大於 0% 的目前 APY 以計算質押利息。'));
+      return;
+    }
+
+    const cm = calculateCryptoStakingMetrics({
+      assetType: 'other',
+      otherCategory: 'crypto',
+      cryptoSymbol: sym,
+      cryptoQuantity: qty,
+      costCents: asset.costCents || null,
+      currentValueCents: valCents,
+      isStaking: true,
+      stakingApyPct: apy,
+      stakingStartDate: parseLocalDate(startRaw) ? startRaw : '',
+    }, todayStr);
+    const sim = calculateCryptoPeriodInterest(qty, valCents, apy, simDays);
+
+    const grid = createEl('div', 'crypto-preview-grid');
+    const addRow = (label, value, cls = '') => {
+      const r = createEl('div', 'settle-summary-row');
+      r.appendChild(createEl('span', '', label));
+      r.appendChild(createEl('strong', cls, value));
+      grid.appendChild(r);
+    };
+    addRow('日均利息', `+${formatCryptoQty(cm.dailyRewardQty)} ${sym} (${formatMoney(cm.dailyInterestCents, cur)})`, 'pnl-up');
+    addRow('月均利息', `+${formatCryptoQty(cm.monthlyRewardQty)} ${sym} (${formatMoney(cm.monthlyInterestCents, cur)})`, 'pnl-up');
+    addRow('預計年利息', `+${formatCryptoQty(cm.annualRewardQty)} ${sym} (${formatMoney(cm.annualInterestCents, cur)})`, 'pnl-up');
+    addRow(`試算 ${simDays} 天利息`, `+${formatCryptoQty(sim.rewardQty)} ${sym} (${formatMoney(sim.interestCents, cur)})`, 'pnl-up');
+    addRow('1 年後總量', `${formatCryptoQty(cm.qtyAfter1Year)} ${sym}`);
+    addRow('1 年後預估總值', formatMoney(cm.valueAfter1YearCents, cur));
+    box.appendChild(grid);
+
+    if (cm.stakingDays !== null) {
+      const acc = createEl('div', 'settle-summary-row total-row');
+      acc.appendChild(createEl('span', '', `已質押 ${cm.stakingDays} 天累計（自 ${startRaw}）`));
+      acc.appendChild(createEl('strong', 'pnl-up', `+${formatCryptoQty(cm.accruedRewardQty)} ${sym} (${formatMoney(cm.accruedInterestCents, cur)})`));
+      box.appendChild(acc);
+    }
+    if (cur !== 'HKD' && state.showHKDEquivalent) {
+      box.appendChild(createEl('div', 'field-hint', `折算港幣參考：年息 ≈ ${formatMoney(toHkdCents(cm.annualInterestCents, cur, state.ratesToHKD), 'HKD')}｜${simDays} 天利息 ≈ ${formatMoney(toHkdCents(sim.interestCents, cur, state.ratesToHKD), 'HKD')}`));
+    }
+  }
+
+  function saveCryptoStakingModal() {
+    const asset = (state.assets || []).find((a) => a.id === ui.pendingCryptoAssetId && a.assetType === 'other' && a.otherCategory === 'crypto');
+    if (!asset) return;
+    const errEl = document.getElementById('crypto-modal-error');
+    errEl.hidden = true;
+    const qty = parsePositiveDecimal(document.getElementById('crypto-modal-qty').value, 8);
+    if (!qty) { errEl.textContent = '請輸入大於 0 的持有數量（最多 8 位小數）。'; errEl.hidden = false; return; }
+    const valCents = parseAmountToCents(document.getElementById('crypto-modal-value').value);
+    if (!valCents) { errEl.textContent = '請輸入大於 0 的目前估算價值。'; errEl.hidden = false; return; }
+    const isStaking = Boolean(ui.modalCryptoStaking);
+    let stakingApyPct = 0;
+    if (isStaking) {
+      const apy = parseCryptoApyPercent(document.getElementById('crypto-modal-apy').value);
+      if (apy === null || apy <= 0) { errEl.textContent = '質押中請輸入有效的 APY（大於 0% 且不超過 1000%）。'; errEl.hidden = false; return; }
+      stakingApyPct = Math.round(apy * 10000) / 10000;
+    }
+    const startRaw = document.getElementById('crypto-modal-staking-start').value;
+    asset.cryptoQuantity = Math.round(qty * 1e8) / 1e8;
+    asset.currentValueCents = valCents;
+    asset.isStaking = isStaking;
+    asset.stakingApyPct = stakingApyPct;
+    asset.stakingStartDate = isStaking && parseLocalDate(startRaw) ? startRaw : '';
+    asset.updatedAt = Date.now();
+    saveState();
+    closeModal('modal-crypto-staking');
+    renderCurrentView();
+    showToast(`已更新 ${asset.cryptoSymbol} 質押與估值設定`);
+  }
+
   function openUpdateValuationModal(assetId) {
     const asset = (state.assets || []).find((a) => a.id === assetId && a.assetType === 'property');
     if (!asset) return;
@@ -5043,6 +5520,11 @@
       cfBtn.addEventListener('click', () => openPropertyCashflowsModal(asset.id));
       wrap.appendChild(vBtn);
       wrap.appendChild(cfBtn);
+    } else if (asset.assetType === 'other' && asset.otherCategory === 'crypto') {
+      const sBtn = createEl('button', 'fill-bill-btn', '質押／試算');
+      sBtn.type = 'button';
+      sBtn.addEventListener('click', () => openCryptoStakingModal(asset.id));
+      wrap.appendChild(sBtn);
     }
     const eBtn = createEl('button', 'row-btn', '編輯');
     eBtn.type = 'button';
@@ -5390,26 +5872,56 @@
     if (showType('other')) {
       const otherAssets = assets.filter((a) => a.assetType === 'other');
       if (otherAssets.length > 0 || ui.assetFilter === 'other') {
+        const otherTitle = agg.cryptoStakingCount > 0
+          ? `其他資產（車輛、貴重品、黃金、加密貨幣、強積金等｜質押 ${agg.cryptoStakingCount} 項，年息 ≈ ${formatMoney(agg.cryptoAnnualStakingHkdCents, 'HKD')}／月 ≈ ${formatMoney(agg.cryptoMonthlyStakingHkdCents, 'HKD')}）`
+          : '其他資產（車輛、貴重品、黃金、加密貨幣、強積金等）';
         container.appendChild(
           renderAssetSectionCard(
-            '其他資產（車輛、貴重品、黃金、強積金等）',
+            otherTitle,
             agg.otherTotalHkdCents,
-            [['名稱 / 類別', false], ['購入成本', true], ['目前估值', true], ['帳面升跌', true], ['折算港幣', true], ['操作', true]],
+            [['名稱 / 類別', false], ['購入成本', true], ['目前估值', true], ['帳面升跌', true], ['質押利息（預估）', true], ['折算港幣', true], ['操作', true]],
             () => otherAssets.map((a) => {
-              const m = calculateAssetMetrics(a);
+              const m = calculateAssetMetrics(a, todayStr);
+              const isCrypto = a.otherCategory === 'crypto' && m.crypto;
               const tr = document.createElement('tr');
               const tdN = document.createElement('td');
               const top = createEl('div', 'deposit-inst-top');
               top.appendChild(createEl('strong', '', a.name));
-              top.appendChild(createEl('span', 'tag-remind', getOtherAssetCategoryName(a.otherCategory)));
+              if (isCrypto) {
+                top.appendChild(createEl('span', 'crypto-badge', '加密貨幣'));
+                top.appendChild(createEl('span', 'curr-badge', m.crypto.symbol));
+                if (m.crypto.isStaking && m.crypto.apyPct > 0) {
+                  top.appendChild(createEl('span', 'staking-badge', `質押 ${m.crypto.apyPct}% APY`));
+                }
+              } else {
+                top.appendChild(createEl('span', 'tag-remind', getOtherAssetCategoryName(a.otherCategory)));
+              }
               const pn = getPersonName(a.personId);
               if (pn) top.appendChild(createEl('span', 'person-badge', pn));
               tdN.appendChild(top);
-              const subParts = [a.buyDate ? `購入：${a.buyDate}` : '', a.note].filter(Boolean).join(' · ');
-              if (subParts) tdN.appendChild(createEl('div', 'deposit-note-sub', subParts));
+              const subParts = [];
+              if (isCrypto) {
+                subParts.push(`持有 ${formatCryptoQty(a.cryptoQuantity)} ${m.crypto.symbol}`);
+                if (m.crypto.currentUnitPrice !== null) {
+                  subParts.push(`現價 ≈ ${a.currency} ${m.crypto.currentUnitPrice.toFixed(m.crypto.currentUnitPrice < 1 ? 6 : 2)}`);
+                }
+              }
+              if (a.buyDate) subParts.push(`購入：${a.buyDate}`);
+              if (a.note) subParts.push(a.note);
+              if (subParts.length > 0) tdN.appendChild(createEl('div', 'deposit-note-sub tabular', subParts.join(' · ')));
               tr.appendChild(tdN);
 
-              tr.appendChild(createEl('td', 'num-col', m.hasCostBasis ? formatMoney(a.costCents, a.currency) : '—'));
+              const tdCost = createEl('td', 'num-col');
+              if (m.hasCostBasis) {
+                tdCost.appendChild(createEl('div', '', formatMoney(a.costCents, a.currency)));
+                if (isCrypto && m.crypto.avgBuyPrice !== null) {
+                  tdCost.appendChild(createEl('div', 'deposit-note-sub tabular', `均價 ≈ ${a.currency} ${m.crypto.avgBuyPrice.toFixed(m.crypto.avgBuyPrice < 1 ? 6 : 2)}`));
+                }
+              } else {
+                tdCost.textContent = '—';
+              }
+              tr.appendChild(tdCost);
+
               const tdVal = createEl('td', 'num-col', formatMoney(a.currentValueCents, a.currency));
               tdVal.style.fontWeight = '700';
               tr.appendChild(tdVal);
@@ -5425,13 +5937,29 @@
               }
               tr.appendChild(tdPnl);
 
+              const tdStake = createEl('td', 'num-col');
+              if (isCrypto && m.crypto.isStaking && m.crypto.apyPct > 0) {
+                tdStake.appendChild(createEl('div', 'pnl-up', `年 +${formatMoney(m.crypto.annualInterestCents, a.currency)}`));
+                tdStake.appendChild(createEl('div', 'deposit-note-sub tabular', `+${formatCryptoQty(m.crypto.annualRewardQty)} ${m.crypto.symbol}/年 · 月 ${formatMoney(m.crypto.monthlyInterestCents, a.currency)}`));
+                if (m.crypto.stakingDays !== null) {
+                  tdStake.appendChild(createEl('div', 'deposit-note-sub tabular', `已質押 ${m.crypto.stakingDays} 天 · 累計 +${formatCryptoQty(m.crypto.accruedRewardQty)} ${m.crypto.symbol}`));
+                } else {
+                  tdStake.appendChild(createEl('div', 'deposit-note-sub tabular', `日均 +${formatMoney(m.crypto.dailyInterestCents, a.currency)}`));
+                }
+              } else if (isCrypto) {
+                tdStake.appendChild(createEl('span', 'pnl-flat', '未質押'));
+              } else {
+                tdStake.appendChild(createEl('span', 'pnl-flat', '—'));
+              }
+              tr.appendChild(tdStake);
+
               tr.appendChild(createEl('td', 'num-col', formatMoney(toHkdCents(a.currentValueCents, a.currency, state.ratesToHKD), 'HKD')));
               const tdA = createEl('td', 'num-col');
               tdA.appendChild(renderAssetRowActions(a));
               tr.appendChild(tdA);
               return tr;
             }),
-            '尚未新增車輛或貴重品等其他資產。'
+            '尚未新增車輛、貴重品或加密貨幣等其他資產。'
           )
         );
       }
@@ -6413,12 +6941,47 @@
       'asset-stock-shares', 'asset-stock-buy-price', 'asset-stock-fees', 'asset-stock-close-price',
       'asset-prop-cost', 'asset-prop-value', 'asset-prop-mortgage',
       'asset-other-cost', 'asset-other-value',
+      'asset-crypto-symbol', 'asset-crypto-quantity', 'asset-crypto-apy', 'asset-crypto-staking-start',
     ].forEach((id) => {
       const el = document.getElementById(id);
       if (!el) return;
       el.addEventListener('input', renderAssetCalcPreview);
       el.addEventListener('change', renderAssetCalcPreview);
     });
+    document.getElementById('asset-other-category').addEventListener('change', renderOtherCategoryFields);
+    document.querySelectorAll('[data-crypto-symbol-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.getElementById('asset-crypto-symbol').value = btn.dataset.cryptoSymbolPreset;
+        renderAssetCalcPreview();
+      });
+    });
+    document.querySelectorAll('[data-crypto-staking]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        ui.formCryptoStaking = btn.dataset.cryptoStaking === 'yes';
+        renderCryptoStakingPills();
+        renderAssetCalcPreview();
+      });
+    });
+    document.querySelectorAll('[data-modal-crypto-staking]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        ui.modalCryptoStaking = btn.dataset.modalCryptoStaking === 'yes';
+        renderModalCryptoStakingPills();
+        renderCryptoStakingModalPreview();
+      });
+    });
+    document.querySelectorAll('[data-crypto-sim-days]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.getElementById('crypto-modal-sim-days').value = btn.dataset.cryptoSimDays;
+        renderCryptoStakingModalPreview();
+      });
+    });
+    ['crypto-modal-qty', 'crypto-modal-value', 'crypto-modal-apy', 'crypto-modal-staking-start', 'crypto-modal-sim-days'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.addEventListener('input', renderCryptoStakingModalPreview);
+      el.addEventListener('change', renderCryptoStakingModalPreview);
+    });
+    document.getElementById('btn-save-crypto-staking').addEventListener('click', saveCryptoStakingModal);
     document.getElementById('asset-form').addEventListener('submit', handleAssetFormSubmit);
     document.getElementById('btn-apply-paste-prices').addEventListener('click', applyPastedStockQuotes);
     document.getElementById('btn-save-batch-prices').addEventListener('click', saveBatchStockPrices);

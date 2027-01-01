@@ -2920,6 +2920,64 @@ button {
   flex-shrink: 0;
 }
 
+/* Crypto & Staking */
+.crypto-fields-box {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.crypto-fields-head {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--primary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.crypto-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background-color: var(--primary-soft);
+  color: var(--primary);
+  border: 1px solid var(--primary);
+  white-space: nowrap;
+}
+
+.staking-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background-color: var(--income-soft);
+  color: var(--income);
+  border: 1px solid var(--income);
+  white-space: nowrap;
+}
+
+.crypto-modal-card {
+  max-width: 560px;
+}
+
+.crypto-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+}
+
 /* Footer */
 .app-footer {
   max-width: 1240px;
@@ -3102,7 +3160,8 @@ button {
   }
 
   .passive-form-grid,
-  .calc-preview-grid {
+  .calc-preview-grid,
+  .crypto-preview-grid {
     grid-template-columns: 1fr;
   }
 
