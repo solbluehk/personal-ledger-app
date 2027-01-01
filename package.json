@@ -1,0 +1,9 @@
+{
+  "name": "personal-ledger-app",
+  "version": "1.1.0",
+  "private": true,
+  "description": "多貨幣個人收支記帳簿（支援港幣、人民幣、美元及固定性收支排程）",
+  "scripts": {
+    "start": "node server.js"
+  }
+}

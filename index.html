@@ -1,0 +1,822 @@
+<!doctype html>
+<html lang="zh-HK">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="支援港幣、人民幣、美元等多貨幣與固定性重複收支的個人記帳網頁程式，提供按日瀏覽日曆、日常水電煤與通訊分類、月度統計及 CSV/JSON 匯出。" />
+  <title>個人收支記帳簿 · 多貨幣與固定收支管理</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="app-header">
+      <div class="header-inner">
+        <div class="brand-group">
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"></path>
+              <line x1="9" y1="8" x2="16" y2="8"></line>
+              <line x1="9" y1="12" x2="14" y2="12"></line>
+            </svg>
+          </div>
+          <div class="brand-text">
+            <h1 class="brand-title">個人收支記帳簿</h1>
+            <p class="brand-subtitle">HKD · CNY · USD 多貨幣日常與固定收支</p>
+          </div>
+        </div>
+
+        <nav class="primary-tabs" aria-label="主導覽">
+          <button type="button" id="tab-daily" class="tab-btn is-active" aria-selected="true" data-tab="daily">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
+              <line x1="16" y1="2" x2="16" y2="6"></line>
+              <line x1="8" y1="2" x2="8" y2="6"></line>
+              <line x1="3" y1="10" x2="21" y2="10"></line>
+            </svg>
+            <span>按日瀏覽</span>
+          </button>
+          <button type="button" id="tab-summary" class="tab-btn" aria-selected="false" data-tab="summary">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="18" y1="20" x2="18" y2="10"></line>
+              <line x1="12" y1="20" x2="12" y2="4"></line>
+              <line x1="6" y1="20" x2="6" y2="14"></line>
+            </svg>
+            <span>月度統計與紀錄</span>
+          </button>
+          <button type="button" id="tab-recurring" class="tab-btn" aria-selected="false" data-tab="recurring">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="17 1 21 5 17 9"></polyline>
+              <path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
+              <polyline points="7 23 3 19 7 15"></polyline>
+              <path d="M21 13v2a4 4 0 0 1-4 4H3"></path>
+            </svg>
+            <span>固定收支</span>
+            <span id="recurring-tab-count" class="tab-count tabular">0</span>
+          </button>
+        </nav>
+
+        <div class="header-actions" id="header-actions">
+          <button type="button" id="btn-load-demo" class="util-btn" title="載入多貨幣及固定收支示範紀錄">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 2v4"></path><path d="M12 18v4"></path><path d="M4.93 4.93l2.83 2.83"></path><path d="M16.24 16.24l2.83 2.83"></path><path d="M2 12h4"></path><path d="M18 12h4"></path><path d="M4.93 19.07l2.83-2.83"></path><path d="M16.24 7.76l2.83-2.83"></path>
+            </svg>
+            <span class="btn-label">載入示範資料</span>
+          </button>
+          <button type="button" id="btn-fx-settings" class="util-btn" title="參考匯率設定">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9"></circle>
+              <path d="M14.5 9a2.5 2.5 0 0 0-5 0c0 2.5 5 1.5 5 4.5a2.5 2.5 0 0 1-5 0"></path>
+              <path d="M12 6v12"></path>
+            </svg>
+            <span class="btn-label">匯率設定</span>
+          </button>
+          <button type="button" id="btn-export-import" class="util-btn" title="匯出與匯入資料">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="7 10 12 15 17 10"></polyline>
+              <line x1="12" y1="15" x2="12" y2="3"></line>
+            </svg>
+            <span class="btn-label">匯出 / 匯入</span>
+          </button>
+          <button type="button" id="btn-theme-toggle" class="icon-btn" title="切換淺色 / 深色模式" aria-label="切換淺色 / 深色模式">
+            <svg id="icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4"></circle>
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
+            </svg>
+            <svg id="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+            </svg>
+          </button>
+          <button type="button" id="btn-mobile-menu" class="icon-btn mobile-only" aria-label="更多工具" aria-expanded="false">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="5" r="1"></circle><circle cx="12" cy="12" r="1"></circle><circle cx="12" cy="19" r="1"></circle>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Mobile collapsible utility menu -->
+      <div class="mobile-menu-drawer" id="mobile-menu-drawer" hidden>
+        <button type="button" id="mobile-btn-demo" class="drawer-item">載入示範資料</button>
+        <button type="button" id="mobile-btn-fx" class="drawer-item">匯率設定</button>
+        <button type="button" id="mobile-btn-export" class="drawer-item">匯出 / 匯入資料</button>
+        <button type="button" id="mobile-btn-theme" class="drawer-item">切換淺色 / 深色模式</button>
+      </div>
+    </header>
+
+    <main class="main-container">
+      <!-- Tab 1: Daily View -->
+      <section id="view-daily" class="view-section is-active" aria-labelledby="tab-daily">
+        <div class="daily-layout">
+          <!-- Left Column: Calendar + Quick Add / Edit Form -->
+          <aside class="sidebar-col">
+            <!-- Calendar Card -->
+            <section class="panel calendar-panel" aria-label="月曆瀏覽">
+              <div class="calendar-header">
+                <button type="button" id="btn-prev-month" class="icon-btn subtle" aria-label="上個月">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="15 18 9 12 15 6"></polyline>
+                  </svg>
+                </button>
+                <div class="calendar-title-group">
+                  <h2 id="calendar-month-label" class="calendar-month-label">2027年 1月</h2>
+                  <button type="button" id="btn-today" class="today-chip">今天</button>
+                </div>
+                <button type="button" id="btn-next-month" class="icon-btn subtle" aria-label="下個月">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="9 18 15 12 9 6"></polyline>
+                  </svg>
+                </button>
+              </div>
+
+              <div class="calendar-weekdays" aria-hidden="true">
+                <span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span>
+              </div>
+              <div id="calendar-grid" class="calendar-grid" role="grid" aria-label="日期選擇"></div>
+
+              <div class="calendar-legend" aria-hidden="true">
+                <span class="legend-item"><i class="dot dot-income"></i>有收入</span>
+                <span class="legend-item"><i class="dot dot-expense"></i>有支出</span>
+                <span class="legend-item"><i class="dot dot-pending"></i>待填／待繳</span>
+                <span class="legend-month-count" id="calendar-month-count">本月 0 筆</span>
+              </div>
+            </section>
+
+            <!-- Quick Add / Edit Card -->
+            <section class="panel form-panel" id="form-panel" aria-label="新增或編輯帳目">
+              <div class="form-panel-header">
+                <h2 id="form-title" class="panel-title">新增記帳</h2>
+                <button type="button" id="btn-cancel-edit" class="text-btn" hidden>取消編輯</button>
+              </div>
+
+              <form id="tx-form" novalidate>
+                <!-- Entry Type Toggle -->
+                <div class="type-toggle" role="radiogroup" aria-label="帳目類型">
+                  <button type="button" id="type-expense" class="type-btn is-active-expense" data-type="expense" aria-pressed="true">支出</button>
+                  <button type="button" id="type-income" class="type-btn" data-type="income" aria-pressed="false">收入</button>
+                </div>
+
+                <!-- Date -->
+                <div class="form-field">
+                  <label for="tx-date" id="tx-date-label" class="field-label">日期</label>
+                  <input type="date" id="tx-date" class="text-input" required />
+                </div>
+
+                <!-- Recurrence Settings -->
+                <div class="form-field">
+                  <label for="tx-recurrence-freq" class="field-label">固定性（重複頻率）</label>
+                  <select id="tx-recurrence-freq" class="select-input">
+                    <option value="none">單次（不重複）</option>
+                    <option value="weekly">每週一次</option>
+                    <option value="monthly">每月一次</option>
+                    <option value="monthly_multi">每月多次（自選每月幾日）</option>
+                    <option value="interval">每隔多久一次（自訂間隔）</option>
+                    <option value="yearly">每年一次</option>
+                    <option value="daily">每日一次</option>
+                  </select>
+
+                  <div id="recurrence-options-box" class="recurrence-box" hidden>
+                    <!-- Monthly Multiple Days -->
+                    <div id="rec-monthly-multi-group" class="rec-sub-group" hidden>
+                      <div class="field-label-row">
+                        <span class="field-label">選擇每月入帳日期</span>
+                        <span id="rec-monthly-count-label" class="subtle-note tabular">已選每月 2 次</span>
+                      </div>
+                      <div class="preset-row">
+                        <button type="button" class="preset-chip" data-month-preset="1,15">1日及15日</button>
+                        <button type="button" class="preset-chip" data-month-preset="15,0">15日及月底</button>
+                        <button type="button" class="preset-chip" data-month-preset="1,10,20">1日、10日、20日</button>
+                      </div>
+                      <div id="rec-day-grid" class="day-grid-picker" role="group" aria-label="每月重複日期"></div>
+                    </div>
+
+                    <!-- Custom Interval -->
+                    <div id="rec-interval-group" class="rec-sub-group" hidden>
+                      <span class="field-label">重複間隔</span>
+                      <div class="interval-input-row">
+                        <span class="inline-text">每隔</span>
+                        <input type="number" id="rec-interval-num" class="text-input compact tabular interval-num" min="1" max="365" value="2" />
+                        <select id="rec-interval-unit" class="select-input compact interval-unit" aria-label="間隔單位">
+                          <option value="day">天</option>
+                          <option value="week">週</option>
+                          <option value="month" selected>個月</option>
+                          <option value="year">年</option>
+                        </select>
+                        <span class="inline-text">一次</span>
+                      </div>
+                      <div class="preset-row">
+                        <button type="button" class="preset-chip" data-interval-preset="2:week">每 2 週</button>
+                        <button type="button" class="preset-chip" data-interval-preset="2:month">每 2 個月（電／煤）</button>
+                        <button type="button" class="preset-chip" data-interval-preset="3:month">每 3 個月（每季）</button>
+                        <button type="button" class="preset-chip" data-interval-preset="4:month">每 4 個月（水費）</button>
+                        <button type="button" class="preset-chip" data-interval-preset="6:month">每 6 個月</button>
+                      </div>
+                    </div>
+
+                    <!-- End Condition -->
+                    <div class="rec-sub-group">
+                      <span class="field-label">直至何時結束</span>
+                      <div class="end-type-pills" role="radiogroup" aria-label="結束條件">
+                        <button type="button" id="rec-end-until" class="end-pill is-active" data-end-type="until_date" aria-pressed="true">指定結束日期</button>
+                        <button type="button" id="rec-end-count" class="end-pill" data-end-type="count" aria-pressed="false">重複次數</button>
+                        <button type="button" id="rec-end-never" class="end-pill" data-end-type="never" aria-pressed="false">無結束日期</button>
+                      </div>
+
+                      <div id="rec-end-date-wrap" class="end-detail">
+                        <input type="date" id="rec-end-date" class="text-input compact tabular" aria-label="結束日期" />
+                        <div class="preset-row">
+                          <button type="button" class="preset-chip" data-end-preset="3m">+3個月</button>
+                          <button type="button" class="preset-chip" data-end-preset="6m">+6個月</button>
+                          <button type="button" class="preset-chip" data-end-preset="1y">+1年</button>
+                          <button type="button" class="preset-chip" data-end-preset="eoy">今年底</button>
+                        </div>
+                      </div>
+
+                      <div id="rec-end-count-wrap" class="end-detail" hidden>
+                        <div class="interval-input-row">
+                          <span class="inline-text">共重複</span>
+                          <input type="number" id="rec-max-count" class="text-input compact tabular interval-num" min="2" max="999" value="12" aria-label="重複次數" />
+                          <span class="inline-text">次後結束</span>
+                        </div>
+                        <div class="preset-row">
+                          <button type="button" class="preset-chip" data-count-preset="6">6 次</button>
+                          <button type="button" class="preset-chip" data-count-preset="12">12 次</button>
+                          <button type="button" class="preset-chip" data-count-preset="24">24 次</button>
+                        </div>
+                      </div>
+
+                      <div id="rec-end-never-wrap" class="end-detail" hidden>
+                        <p class="field-hint">由開始日期起持續重複，可隨時於「固定收支」分頁設定結束日期或刪除。</p>
+                      </div>
+                    </div>
+
+                    <div class="rec-checkbox-group">
+                      <label class="rec-checkbox-item">
+                        <input type="checkbox" id="rec-variable-amount" />
+                        <span>每期金額浮動（待填金額，出單後再逐期填寫）</span>
+                      </label>
+                      <label class="rec-checkbox-item">
+                        <input type="checkbox" id="rec-exclude-totals" />
+                        <span>僅作還款提醒（不重複計入收支總計，適合已逐筆記消費的信用卡）</span>
+                      </label>
+                    </div>
+
+                    <div id="rec-preview-text" class="rec-preview-banner tabular"></div>
+                  </div>
+                </div>
+
+                <!-- Currency Picker -->
+                <div class="form-field">
+                  <label class="field-label">貨幣</label>
+                  <div class="currency-row">
+                    <div class="currency-pills" role="group" aria-label="主要貨幣">
+                      <button type="button" class="currency-pill is-active" data-currency="HKD" id="curr-HKD">港幣 <span class="code">HKD</span></button>
+                      <button type="button" class="currency-pill" data-currency="CNY" id="curr-CNY">人民幣 <span class="code">CNY</span></button>
+                      <button type="button" class="currency-pill" data-currency="USD" id="curr-USD">美元 <span class="code">USD</span></button>
+                    </div>
+                    <select id="tx-currency-more" class="select-input currency-more" aria-label="更多貨幣">
+                      <option value="">更多</option>
+                      <option value="JPY">日圓 JPY</option>
+                      <option value="TWD">新台幣 TWD</option>
+                      <option value="GBP">英鎊 GBP</option>
+                      <option value="EUR">歐元 EUR</option>
+                    </select>
+                  </div>
+                </div>
+
+                <!-- Amount -->
+                <div class="form-field">
+                  <label for="tx-amount" class="field-label">金額</label>
+                  <div class="amount-input-wrap">
+                    <span id="amount-prefix" class="amount-prefix">HK$</span>
+                    <input type="text" id="tx-amount" class="text-input amount-input" inputmode="decimal" autocomplete="off" placeholder="0.00" required />
+                  </div>
+                  <p id="amount-hkd-hint" class="field-hint" hidden></p>
+                  <p id="amount-variable-hint" class="field-hint" hidden>已啟用浮動金額：此項目會在每個到期日顯示「待填金額」，不影響當期總計，直到你填寫實際金額。</p>
+                </div>
+
+                <!-- Category Chips -->
+                <div class="form-field">
+                  <div class="field-label-row">
+                    <span class="field-label">分類</span>
+                    <button type="button" id="btn-toggle-custom-cat" class="text-btn small">+ 自訂分類</button>
+                  </div>
+                  <div id="custom-cat-creator" class="custom-cat-creator" hidden>
+                    <input type="text" id="input-custom-cat" class="text-input compact" maxlength="16" placeholder="輸入新分類名稱，例如：車位租金" />
+                    <button type="button" id="btn-save-custom-cat" class="btn-secondary compact">新增</button>
+                    <button type="button" id="btn-cancel-custom-cat" class="text-btn small">取消</button>
+                  </div>
+                  <div id="category-groups" class="category-groups"></div>
+                </div>
+
+                <!-- Note -->
+                <div class="form-field">
+                  <label for="tx-note" class="field-label">備註 <span class="optional-tag">選填</span></label>
+                  <input type="text" id="tx-note" class="text-input" maxlength="80" placeholder="例如：中電電費、公司月薪、租客陳先生..." />
+                </div>
+
+                <!-- Validation Error -->
+                <p id="form-error" class="form-error" role="alert" hidden></p>
+
+                <button type="submit" id="tx-submit" class="btn-primary full-width">儲存記帳</button>
+              </form>
+            </section>
+          </aside>
+
+          <!-- Right Column: Selected Day Overview & Ledger -->
+          <section class="content-col" aria-label="當日收支明細">
+            <!-- Day Navigation Bar -->
+            <div class="panel day-nav-bar">
+              <div class="day-nav-controls">
+                <button type="button" id="btn-prev-day" class="nav-step-btn" aria-label="前一日">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="15 18 9 12 15 6"></polyline>
+                  </svg>
+                  <span>前一日</span>
+                </button>
+                <div class="selected-date-center">
+                  <h2 id="selected-date-heading" class="selected-date-heading">2027年1月1日 星期五</h2>
+                  <div class="date-jump-wrap">
+                    <label for="input-date-jump" class="sr-only">跳轉至指定日期</label>
+                    <input type="date" id="input-date-jump" class="date-jump-input" />
+                    <button type="button" id="btn-day-today" class="today-chip small">回到今天</button>
+                  </div>
+                </div>
+                <button type="button" id="btn-next-day" class="nav-step-btn" aria-label="後一日">
+                  <span>後一日</span>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="9 18 15 12 9 6"></polyline>
+                  </svg>
+                </button>
+              </div>
+              <button type="button" id="btn-mobile-add-jump" class="btn-primary mobile-add-btn">
+                + 新增當日記帳
+              </button>
+            </div>
+
+            <!-- Pending Bills Banner -->
+            <button type="button" id="daily-pending-banner" class="pending-banner" hidden></button>
+
+            <!-- Daily KPI Strip -->
+            <div class="kpi-strip">
+              <article class="panel kpi-card">
+                <div class="kpi-label">
+                  <span class="dot dot-income" aria-hidden="true"></span>當日收入
+                </div>
+                <div id="daily-income-totals" class="kpi-values tabular"></div>
+              </article>
+              <article class="panel kpi-card">
+                <div class="kpi-label">
+                  <span class="dot dot-expense" aria-hidden="true"></span>當日支出
+                </div>
+                <div id="daily-expense-totals" class="kpi-values tabular"></div>
+              </article>
+              <article class="panel kpi-card">
+                <div class="kpi-label">當日結餘</div>
+                <div id="daily-net-totals" class="kpi-values tabular"></div>
+              </article>
+            </div>
+
+            <!-- Daily Transaction List -->
+            <section class="panel ledger-panel" aria-label="當日帳目清單">
+              <div class="ledger-header">
+                <div class="ledger-title-wrap">
+                  <h3 class="panel-title">當日明細</h3>
+                  <span id="daily-count-badge" class="count-badge tabular">0 筆</span>
+                </div>
+                <div class="ledger-filters">
+                  <div class="filter-pills" role="group" aria-label="篩選類型">
+                    <button type="button" class="filter-pill is-active" data-daily-type="all" id="daily-filter-all">全部</button>
+                    <button type="button" class="filter-pill" data-daily-type="income" id="daily-filter-income">收入</button>
+                    <button type="button" class="filter-pill" data-daily-type="expense" id="daily-filter-expense">支出</button>
+                  </div>
+                  <select id="daily-filter-currency" class="select-input compact" aria-label="篩選貨幣">
+                    <option value="ALL">全部貨幣</option>
+                    <option value="HKD">HKD 港幣</option>
+                    <option value="CNY">CNY 人民幣</option>
+                    <option value="USD">USD 美元</option>
+                  </select>
+                </div>
+              </div>
+
+              <div id="daily-tx-list" class="tx-list"></div>
+            </section>
+          </section>
+        </div>
+      </section>
+
+      <!-- Tab 2: Monthly Summary & Search -->
+      <section id="view-summary" class="view-section" aria-labelledby="tab-summary" hidden>
+        <div class="summary-stack">
+          <!-- Scope Bar -->
+          <div class="panel scope-bar">
+            <div class="scope-left">
+              <div class="filter-pills" role="group" aria-label="統計範圍">
+                <button type="button" class="filter-pill is-active" id="scope-month" data-scope="month">按月檢視</button>
+                <button type="button" class="filter-pill" id="scope-all" data-scope="all">全部紀錄</button>
+              </div>
+              <div id="summary-month-stepper" class="month-stepper">
+                <button type="button" id="summary-prev-month" class="icon-btn subtle" aria-label="上個月">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="15 18 9 12 15 6"></polyline>
+                  </svg>
+                </button>
+                <span id="summary-month-label" class="summary-month-label tabular">2027年 1月</span>
+                <button type="button" id="summary-next-month" class="icon-btn subtle" aria-label="下個月">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="9 18 15 12 9 6"></polyline>
+                  </svg>
+                </button>
+              </div>
+            </div>
+            <div class="scope-right">
+              <label class="toggle-inline">
+                <input type="checkbox" id="toggle-hkd-ref" checked />
+                <span>顯示折算港幣參考總計</span>
+              </label>
+            </div>
+          </div>
+
+          <p id="summary-all-rec-note" class="info-banner" hidden></p>
+
+          <!-- Monthly KPI Strip -->
+          <div class="kpi-strip">
+            <article class="panel kpi-card">
+              <div class="kpi-label"><span class="dot dot-income" aria-hidden="true"></span>期內總收入</div>
+              <div id="summary-income-totals" class="kpi-values tabular"></div>
+            </article>
+            <article class="panel kpi-card">
+              <div class="kpi-label"><span class="dot dot-expense" aria-hidden="true"></span>期內總支出</div>
+              <div id="summary-expense-totals" class="kpi-values tabular"></div>
+            </article>
+            <article class="panel kpi-card">
+              <div class="kpi-label">期內淨結餘</div>
+              <div id="summary-net-totals" class="kpi-values tabular"></div>
+            </article>
+          </div>
+
+          <!-- Category Breakdown -->
+          <div class="breakdown-grid">
+            <section class="panel breakdown-panel">
+              <div class="panel-header-row">
+                <h2 class="panel-title">支出分類佔比</h2>
+                <span id="expense-breakdown-note" class="subtle-note">折算港幣參考</span>
+              </div>
+              <div id="expense-breakdown-list" class="breakdown-list"></div>
+            </section>
+            <section class="panel breakdown-panel">
+              <div class="panel-header-row">
+                <h2 class="panel-title">收入分類佔比</h2>
+                <span id="income-breakdown-note" class="subtle-note">折算港幣參考</span>
+              </div>
+              <div id="income-breakdown-list" class="breakdown-list"></div>
+            </section>
+          </div>
+
+          <!-- Cross-Date Search & Full Ledger -->
+          <section class="panel ledger-panel">
+            <div class="ledger-header vertical-mobile">
+              <div class="ledger-title-wrap">
+                <h2 class="panel-title">全部明細搜尋</h2>
+                <span id="summary-count-badge" class="count-badge tabular">0 筆</span>
+              </div>
+              <span class="subtle-note">點擊日期可跳回「按日瀏覽」檢視當日</span>
+            </div>
+
+            <div class="search-controls">
+              <input type="search" id="search-query" class="text-input search-input" placeholder="搜尋備註或分類（如：電費、薪金、租金）" />
+              <select id="search-type" class="select-input compact" aria-label="篩選類型">
+                <option value="all">全部類型</option>
+                <option value="income">僅收入</option>
+                <option value="expense">僅支出</option>
+              </select>
+              <select id="search-category" class="select-input compact" aria-label="篩選分類">
+                <option value="ALL">全部分類</option>
+              </select>
+              <select id="search-currency" class="select-input compact" aria-label="篩選貨幣">
+                <option value="ALL">全部貨幣</option>
+                <option value="HKD">HKD 港幣</option>
+                <option value="CNY">CNY 人民幣</option>
+                <option value="USD">USD 美元</option>
+              </select>
+              <div class="date-range-group">
+                <input type="date" id="search-date-start" class="text-input compact" aria-label="開始日期" />
+                <span class="range-sep">至</span>
+                <input type="date" id="search-date-end" class="text-input compact" aria-label="結束日期" />
+              </div>
+              <button type="button" id="btn-reset-search" class="text-btn small">重設條件</button>
+            </div>
+
+            <div id="summary-tx-list" class="tx-list"></div>
+          </section>
+        </div>
+      </section>
+
+      <!-- Tab 3: Recurring Rules Management -->
+      <section id="view-recurring" class="view-section" aria-labelledby="tab-recurring" hidden>
+        <div class="summary-stack">
+          <div class="panel rec-header-bar">
+            <div class="rec-header-left">
+              <h2 class="panel-title">固定收入與開支管理</h2>
+              <div class="rec-stats-row tabular">
+                <span id="rec-stats-active" class="status-pill is-active">進行中 0</span>
+                <span id="rec-stats-upcoming" class="status-pill is-upcoming">尚未開始 0</span>
+                <span id="rec-stats-ended" class="status-pill is-ended">已結束 0</span>
+              </div>
+            </div>
+            <div class="rec-header-right">
+              <div class="filter-pills" role="group" aria-label="篩選固定項目類型">
+                <button type="button" class="filter-pill is-active" id="rec-filter-all" data-rec-filter="all">全部</button>
+                <button type="button" class="filter-pill" id="rec-filter-income" data-rec-filter="income">僅收入</button>
+                <button type="button" class="filter-pill" id="rec-filter-expense" data-rec-filter="expense">僅支出</button>
+              </div>
+              <button type="button" id="btn-card-presets" class="btn-secondary compact-btn">+ 匯入 4 張信用卡</button>
+              <button type="button" id="btn-add-recurring" class="btn-primary compact-btn">+ 新增固定收支</button>
+            </div>
+          </div>
+
+          <!-- Monthly Pending / Variable Bills Checklist -->
+          <section id="monthly-bills-section" class="panel ledger-panel" aria-label="本月待處理帳單">
+            <div class="ledger-header">
+              <div class="ledger-title-wrap">
+                <h3 class="panel-title">本月待處理帳單（待填／待繳）</h3>
+                <span id="monthly-bills-count" class="count-badge tabular">0 筆</span>
+              </div>
+              <div class="month-stepper">
+                <button type="button" id="bills-prev-month" class="icon-btn subtle" aria-label="上個月">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="15 18 9 12 15 6"></polyline>
+                  </svg>
+                </button>
+                <span id="monthly-bills-month-label" class="summary-month-label tabular">2027年 1月</span>
+                <button type="button" id="bills-next-month" class="icon-btn subtle" aria-label="下個月">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="9 18 15 12 9 6"></polyline>
+                  </svg>
+                </button>
+              </div>
+            </div>
+            <div id="monthly-bills-list" class="bills-checklist"></div>
+          </section>
+
+          <section class="panel ledger-panel" aria-label="固定收支規則列表">
+            <div class="panel-header-row">
+              <h3 class="panel-title">全部固定項目規則</h3>
+            </div>
+            <div id="recurring-rules-list" class="rec-rules-list"></div>
+          </section>
+        </div>
+      </section>
+    </main>
+
+    <footer class="app-footer">
+      <p>所有帳目與固定收支設定均儲存在瀏覽器本機空間（localStorage），建議定期匯出 JSON 或 CSV 備份。參考匯率僅供換算參考，各貨幣總計以實際入帳金額計算。</p>
+    </footer>
+  </div>
+
+  <!-- Fill / Settle Variable Bill Modal -->
+  <div id="modal-fill-bill" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-fill-bill-title" hidden>
+    <div class="modal-card compact-modal">
+      <div class="modal-header">
+        <h2 id="modal-fill-bill-title" class="panel-title">填寫本期帳單金額</h2>
+        <button type="button" class="icon-btn subtle" data-close-modal="modal-fill-bill" aria-label="關閉">✕</button>
+      </div>
+      <div class="modal-body stack-md">
+        <p id="fill-bill-subtitle" class="modal-desc"></p>
+        <div class="form-field" style="margin-bottom:0;">
+          <label for="fill-bill-amount" class="field-label">本期實際金額與貨幣</label>
+          <div class="modal-inline-row">
+            <select id="fill-bill-currency" class="select-input compact" aria-label="貨幣">
+              <option value="HKD">HKD 港幣</option>
+              <option value="CNY">CNY 人民幣</option>
+              <option value="USD">USD 美元</option>
+              <option value="JPY">JPY 日圓</option>
+              <option value="TWD">TWD 新台幣</option>
+              <option value="GBP">GBP 英鎊</option>
+              <option value="EUR">EUR 歐元</option>
+            </select>
+            <input type="text" id="fill-bill-amount" class="text-input tabular" inputmode="decimal" autocomplete="off" placeholder="0.00" />
+          </div>
+          <div class="preset-row" style="margin-top:6px;">
+            <button type="button" id="btn-fill-zero" class="preset-chip">本期 $0（免繳／無簽帳）</button>
+          </div>
+        </div>
+        <div class="form-field" style="margin-bottom:0;">
+          <label for="fill-bill-note" class="field-label">本期備註 <span class="optional-tag">選填</span></label>
+          <input type="text" id="fill-bill-note" class="text-input compact" maxlength="80" placeholder="例如：已用 FPS 繳清、自動轉帳" />
+        </div>
+        <label class="rec-checkbox-item">
+          <input type="checkbox" id="fill-bill-paid" checked />
+          <span id="fill-bill-paid-label">同時標記為已繳</span>
+        </label>
+        <p id="fill-bill-error" class="form-error" role="alert" hidden></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btn-fill-reset" class="text-btn small" hidden>重設回待填</button>
+        <div class="modal-footer-right">
+          <button type="button" class="btn-secondary" data-close-modal="modal-fill-bill">取消</button>
+          <button type="button" id="btn-fill-save" class="btn-primary">儲存本期帳單</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 4 Credit Cards Preset Modal -->
+  <div id="modal-card-preset" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-card-preset-title" hidden>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="modal-card-preset-title" class="panel-title">一鍵匯入 4 張信用卡排程</h2>
+        <button type="button" class="icon-btn subtle" data-close-modal="modal-card-preset" aria-label="關閉">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">將以下 4 張卡建立為「每月固定 · 浮動金額（待填）· 持續有效」，每月出單後再逐張填入實數及標記已繳：</p>
+        <div class="card-preset-list">
+          <div class="card-preset-item"><strong>匯豐EveryMile信用卡</strong><span>每月 5 日到期</span></div>
+          <div class="card-preset-item"><strong>匯豐easy信用卡</strong><span>每月 8 日到期</span></div>
+          <div class="card-preset-item"><strong>匯豐Red信用卡</strong><span>每月 12 日到期</span></div>
+          <div class="card-preset-item"><strong>恒生MMPower World信用卡</strong><span>每月 20 日到期</span></div>
+        </div>
+        <p class="field-label" style="margin-bottom:6px;">記帳統計方式</p>
+        <div class="radio-card-group">
+          <label class="radio-card-label">
+            <input type="radio" name="card-preset-mode" id="preset-mode-include" value="include" checked />
+            <div>
+              <strong>計入當月支出總計</strong>
+              <span>適合平時不逐筆記信用卡簽帳，只記月結單卡數總額。</span>
+            </div>
+          </label>
+          <label class="radio-card-label">
+            <input type="radio" name="card-preset-mode" id="preset-mode-reminder" value="reminder" />
+            <div>
+              <strong>僅作到期還款提醒（不重複計入支出）</strong>
+              <span>適合平時已逐筆記錄刷卡消費，避免結單還款重複計算。</span>
+            </div>
+          </label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn-secondary" data-close-modal="modal-card-preset">取消</button>
+        <button type="button" id="btn-confirm-card-presets" class="btn-primary">一鍵加入 4 張信用卡</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Recurring Edit Choice Modal -->
+  <div id="modal-rec-edit" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-rec-edit-title" hidden>
+    <div class="modal-card compact-modal">
+      <div class="modal-header">
+        <h2 id="modal-rec-edit-title" class="panel-title">編輯固定收支項目</h2>
+        <button type="button" class="icon-btn subtle" data-close-modal="modal-rec-edit" aria-label="關閉">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="modal-rec-edit-desc" class="modal-desc"></p>
+        <div class="modal-choice-stack">
+          <button type="button" id="btn-rec-edit-single" class="choice-card-btn">
+            <strong>只修改此日單日紀錄</strong>
+            <span>將這一天獨立拆出修改，不影響其他日期的固定排程。</span>
+          </button>
+          <button type="button" id="btn-rec-edit-series" class="choice-card-btn">
+            <strong>修改整項固定設定</strong>
+            <span>調整金額、分類、重複頻率或結束日期，套用至整個排程。</span>
+          </button>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn-secondary" data-close-modal="modal-rec-edit">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Recurring Delete Choice Modal -->
+  <div id="modal-rec-delete" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-rec-delete-title" hidden>
+    <div class="modal-card compact-modal">
+      <div class="modal-header">
+        <h2 id="modal-rec-delete-title" class="panel-title">刪除固定收支項目</h2>
+        <button type="button" class="icon-btn subtle" data-close-modal="modal-rec-delete" aria-label="關閉">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="modal-rec-delete-desc" class="modal-desc"></p>
+        <div class="modal-choice-stack">
+          <button type="button" id="btn-rec-del-single" class="choice-card-btn">
+            <strong>只刪除此日紀錄</strong>
+            <span>僅跳過這一天，其餘固定日期維持不變。</span>
+          </button>
+          <button type="button" id="btn-rec-del-future" class="choice-card-btn">
+            <strong>從此日起停止重複</strong>
+            <span>保留這一天之前的歷史紀錄，結束日期設為前一日。</span>
+          </button>
+          <button type="button" id="btn-rec-del-series" class="choice-card-btn danger">
+            <strong>刪除整項固定設定</strong>
+            <span>永久移除整組固定收入／支出排程。</span>
+          </button>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn-secondary" data-close-modal="modal-rec-delete">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- FX Settings Modal -->
+  <div id="modal-fx" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-fx-title" hidden>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="modal-fx-title" class="panel-title">參考匯率設定（兌 1 單位 → 港幣 HKD）</h2>
+        <button type="button" class="icon-btn subtle" data-close-modal="modal-fx" aria-label="關閉">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">所有報表均會優先顯示各貨幣的精確合計；當開啟「顯示折算港幣參考總計」時，將按以下匯率作參考估算。</p>
+        <label class="toggle-inline modal-toggle">
+          <input type="checkbox" id="fx-show-hkd-checkbox" checked />
+          <span>顯示折算港幣參考總計（≈ HK$）</span>
+        </label>
+        <div id="fx-rates-form" class="fx-grid"></div>
+        <p id="fx-error" class="form-error" role="alert" hidden></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btn-fx-reset" class="text-btn">恢復預設匯率</button>
+        <div class="modal-footer-right">
+          <button type="button" class="btn-secondary" data-close-modal="modal-fx">取消</button>
+          <button type="button" id="btn-fx-save" class="btn-primary">儲存匯率</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Export / Import Modal -->
+  <div id="modal-export" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-export-title" hidden>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="modal-export-title" class="panel-title">匯出 / 匯入與資料管理</h2>
+        <button type="button" class="icon-btn subtle" data-close-modal="modal-export" aria-label="關閉">✕</button>
+      </div>
+      <div class="modal-body stack-md">
+        <div class="action-block">
+          <div>
+            <h3 class="action-title">匯出試算表（CSV）</h3>
+            <p class="action-desc">內含 UTF-8 BOM 編碼與「固定性」欄位，可用 Excel 或 Numbers 直接開啟顯示繁體中文。</p>
+          </div>
+          <button type="button" id="btn-export-csv" class="btn-secondary">匯出 CSV</button>
+        </div>
+        <div class="action-block">
+          <div>
+            <h3 class="action-title">匯出完整備份（JSON）</h3>
+            <p class="action-desc">包含所有單次紀錄、固定收支規則、自訂分類與參考匯率設定。</p>
+          </div>
+          <button type="button" id="btn-export-json" class="btn-secondary">匯出 JSON</button>
+        </div>
+        <div class="action-block">
+          <div>
+            <h3 class="action-title">匯入 JSON 備份</h3>
+            <p class="action-desc">支援舊版及新版 JSON 檔案恢復帳目（將取代目前資料）。</p>
+          </div>
+          <label class="btn-secondary file-label" for="input-import-json">
+            選擇檔案
+            <input type="file" id="input-import-json" accept="application/json,.json" hidden />
+          </label>
+        </div>
+        <p id="export-import-feedback" class="feedback-msg" hidden></p>
+        <div class="danger-zone">
+          <div>
+            <h3 class="action-title danger-text">清空全部紀錄</h3>
+            <p class="action-desc">永久刪除本機瀏覽器內的所有單次紀錄與固定收支設定（建議先備份）。</p>
+          </div>
+          <div id="clear-all-controls">
+            <button type="button" id="btn-clear-all-step1" class="btn-danger-outline">清空全部</button>
+            <div id="clear-all-confirm" class="inline-confirm" hidden>
+              <button type="button" id="btn-clear-all-yes" class="btn-danger">確認清空</button>
+              <button type="button" id="btn-clear-all-no" class="btn-secondary compact">取消</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Demo Data Confirm Modal -->
+  <div id="modal-demo" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-demo-title" hidden>
+    <div class="modal-card compact-modal">
+      <div class="modal-header">
+        <h2 id="modal-demo-title" class="panel-title">載入示範資料</h2>
+        <button type="button" class="icon-btn subtle" data-close-modal="modal-demo" aria-label="關閉">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">偵測到你已有現存帳目或固定收支設定。請問要將示範資料（涵蓋薪金、租金、每月兩次酬勞、寬頻、水電煤、手機費等）合併加入，還是取代現有資料？</p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn-secondary" data-close-modal="modal-demo">取消</button>
+        <div class="modal-footer-right">
+          <button type="button" id="btn-demo-merge" class="btn-secondary">合併加入</button>
+          <button type="button" id="btn-demo-replace" class="btn-primary">取代現有資料</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
